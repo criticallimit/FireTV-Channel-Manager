@@ -1,0 +1,15 @@
+{
+  "domain": "firetv_channel_manager",
+  "name": "Fire TV Channel Manager",
+  "version": "0.1.1",
+  "config_flow": true,
+  "dependencies": [
+    "androidtv"
+  ],
+  "documentation": "https://github.com/criticallimit/FireTV-Channel-Manager",
+  "issue_tracker": "https://github.com/criticallimit/FireTV-Channel-Manager/issues",
+  "codeowners": [
+    "@criticallimit"
+  ],
+  "iot_class": "local_polling"
+}
