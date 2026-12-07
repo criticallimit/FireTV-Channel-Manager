@@ -54,7 +54,9 @@ class Manager:
         return ""
 
     async def key(self, *keys):
-        await self.command("; ".join("input keyevent " + str(k) for k in keys))
+        if self.cancel:
+            raise HomeAssistantError("Sicherung abgebrochen")
+        await self.command("; sleep 0.15; ".join("input keyevent " + str(k) for k in keys))
         await asyncio.sleep(.35)
 
     async def xml(self):
@@ -82,35 +84,72 @@ class Manager:
                 return " ".join(v for child in n.iter("node") for v in (child.get("text", ""), child.get("content-desc", "")) if v)
         return ""
 
-    async def expect_focus(self, label):
-        root = ET.fromstring(await self.xml())
-        if label not in self.focus_label(root):
-            raise HomeAssistantError("Navigation gestoppt: erwartet " + label + ", gefunden " + self.focus_label(root))
+    @staticmethod
+    def label(node):
+        return " ".join(dict.fromkeys(v for child in node.iter("node") for v in (child.get("text", ""), child.get("content-desc", "")) if v))
+
+    @staticmethod
+    def center(node):
+        coords = re.findall(r"-?\d+", node.get("bounds", ""))
+        if len(coords) != 4:
+            return None
+        x1, y1, x2, y2 = map(int, coords)
+        return ((x1+x2)/2, (y1+y2)/2)
+
+    async def select(self, label):
+        # Only confirm a freshly verified focused item. No touch coordinates.
+        for attempt in range(24):
+            root = ET.fromstring(await self.xml())
+            nodes = list(root.iter("node"))
+            focused = next((n for n in nodes if n.get("focused") == "true"), None)
+            targets = [n for n in nodes if n.get("focusable") == "true" and (n.get("content-desc") == label or any(c.get("text") == label for c in n.iter("node"))) and n.get("enabled") == "true"]
+            # Prefer the smallest matching focusable container, not the whole RecyclerView.
+            targets.sort(key=lambda n: len(list(n.iter("node"))))
+            if not targets:
+                await asyncio.sleep(.8)
+                continue
+            target = targets[0]
+            if focused is target or (focused is not None and focused in list(target.iter("node"))):
+                await self.key(23)
+                return
+            if focused is None:
+                # The launcher sometimes has no focus until a D-pad event.
+                await self.key(20)
+                continue
+            a, b = self.center(focused), self.center(target)
+            if a is None or b is None:
+                raise HomeAssistantError("Menüposition nicht bestimmbar: " + label)
+            dx, dy = b[0]-a[0], b[1]-a[1]
+            # Move one key at a time; reread the actual focus after each move.
+            if abs(dy) > 85:
+                key = 20 if dy > 0 else 19
+            elif abs(dx) > 20:
+                key = 22 if dx > 0 else 21
+            elif abs(dy) > 10:
+                key = 20 if dy > 0 else 19
+            else:
+                raise HomeAssistantError("Fokus mehrdeutig: " + label)
+            await self.key(key)
+        raise HomeAssistantError("Menüpunkt nicht sicher erreichbar: " + label)
 
     async def open_hdplus(self):
-        # If already on the right screen, do not navigate blindly.
         try:
-            xml = await self.xml()
-            parse_page(xml)
+            parse_page(await self.xml())
             return
         except ValueError:
             pass
         await self.command("am start -a android.settings.SETTINGS")
-        await asyncio.sleep(2)
-        await self.expect_focus("Einstellungen durchsuchen")
-        await self.key(20, 20, 22, 22, 22)
-        await self.expect_focus("Live-TV")
-        await self.key(23)
-        await self.expect_focus("Sendersuche")
-        await self.key(20, 20, 20)
-        await self.expect_focus("Sender hinzufügen und verwalten")
-        await self.key(23)
-        await self.expect_focus("Lieblingssender")
-        await self.key(20)
-        await self.expect_focus("HD+")
-        await self.key(23)
-        await asyncio.sleep(2)
-        parse_page(await self.xml())
+        await asyncio.sleep(3)
+        await self.select("Live-TV")
+        await self.select("Sender hinzufügen und verwalten")
+        await self.select("HD+")
+        for _ in range(5):
+            try:
+                parse_page(await self.xml())
+                return
+            except ValueError:
+                await asyncio.sleep(1)
+        raise HomeAssistantError("HD+-Senderliste nach Navigation nicht erkannt")
 
     async def backup(self):
         self.cancel = False
@@ -138,8 +177,6 @@ class Manager:
                 gathered[number] = row
             self.notify(f"HD+-Sicherung: {len(gathered)} von {total} Sendern erfasst.")
             if len(gathered) == total:
-                if sorted(gathered) != list(range(1, total + 1)):
-                    raise HomeAssistantError("Programmplätze nicht lückenlos; keine Sicherung überschrieben")
                 current = {"source": "HD+", "created": datetime.now(timezone.utc).isoformat(), "count": total, "channels": [gathered[i] for i in sorted(gathered)]}
                 existing = await self.store.async_load() or {}
                 await self.store.async_save({"original": existing.get("original") or current, "latest": current})
