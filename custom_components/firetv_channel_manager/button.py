@@ -9,7 +9,7 @@ from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.components import persistent_notification
 
 DOMAIN = "firetv_channel_manager"
-PACKAGE = "de.criticallimit.channelprobe"
+PACKAGE = "de.criticallimit.channelprobe.v012"
 
 async def async_setup_entry(hass, entry, async_add_entities):
     lock = asyncio.Lock()
@@ -56,8 +56,17 @@ class ProbeButton(ButtonEntity):
                 finally:
                     await self.hass.async_add_executor_job(Path(path).unlink, True)
             elif self.kind == "diagnose":
-                result = await self.command("am start -n " + PACKAGE + "/.MainActivity")
-                persistent_notification.async_create(self.hass, result or "Start nicht bestätigt", title="Fire TV Channel Manager")
+                result = await self.command("am start -S -n " + PACKAGE + "/de.criticallimit.channelprobe.MainActivity --ez auto_close true")
+                if "Error" in result or "Exception" in result:
+                    raise HomeAssistantError(result)
+                for _ in range(15):
+                    await asyncio.sleep(2)
+                    report = await self.command("logcat -d -s ChannelProbe:I")
+                    if "DIAGNOSE_012_COMPLETE" in report:
+                        persistent_notification.async_create(self.hass, report[-12000:], title="Fire TV Channel Manager")
+                        break
+                else:
+                    persistent_notification.async_create(self.hass, "Diagnose noch nicht bestätigt. Ergebnis später über den Ergebnis-Button abrufen.", title="Fire TV Channel Manager")
             else:
                 result = await self.command("logcat -d -s ChannelProbe:I")
                 persistent_notification.async_create(self.hass, result[-12000:] or "Keine Diagnose vorhanden", title="Fire TV Channel Manager")
