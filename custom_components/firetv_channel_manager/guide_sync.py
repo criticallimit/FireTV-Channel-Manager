@@ -16,7 +16,7 @@ def normalized(name):
 def station_key(name):
     name = unicodedata.normalize("NFKC", name).casefold().strip()
     name = re.sub(r"\s+(?:uhd|hd|sd)$", "", name)
-    aliases = {"ard": "daserste", "radiobremenfernsehen": "radiobrementv", "prosiebenmaxx": "pro7maxx"}
+    aliases = {"ard": "daserste", "radiobremenfernsehen": "radiobrementv", "radiobremen": "radiobrementv", "euronewsgermansdpal": "euronews", "prosiebenmaxx": "pro7maxx"}
     key = normalized(name)
     return aliases.get(key, key)
 
@@ -68,7 +68,7 @@ def build_preview(rows, guide):
         result.append(row)
     return chosen, preview, result
 
-async def prepare(manager):
+async def prepare(manager, notify=True):
     if not manager.hass.services.has_service("tv_guide", "get_personal_channels"):
         raise HomeAssistantError("TV Guide ist nicht geladen.")
     payload = await manager.hass.services.async_call("tv_guide", "get_personal_channels", {}, blocking=True, return_response=True)
@@ -133,7 +133,8 @@ async def prepare(manager):
     candidate = out.getvalue().encode("utf-8-sig" if raw.startswith(b"\xef\xbb\xbf") else "utf-8")
     existing["guide_preview"] = {"matched": len(chosen), "requested": len(order), "lines": preview, "candidate_base64": base64.b64encode(candidate).decode("ascii"), "source_sha256": digest}
     await manager.store.async_save(existing)
-    manager.notify(f"Original-CSV gesichert: {len(rows)} Sender.\nTV Guide: {len(order)} Sender; {len(chosen)} eindeutig zugeordnet.\n" + "\n".join(preview) + "\nVorschau lokal gespeichert; kein Import ausgeführt.")
+    if notify:
+        manager.notify(f"Original-CSV gesichert: {len(rows)} Sender.\nTV Guide: {len(order)} Sender; {len(chosen)} eindeutig zugeordnet.\n" + "\n".join(preview) + "\nVorschau lokal gespeichert; kein Import ausgeführt.")
 
 
 async def stage(manager, original=False):
@@ -172,9 +173,9 @@ async def stage(manager, original=False):
         raise HomeAssistantError("Öffentlicher Datenträger nicht eindeutig. Keine Formatierung vorgenommen.")
     uuid = uuids[0]
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
-    name = "HD+_channel_order_" + stamp + ".csv"
-    # Place staged files in a separate directory; manufacturer exports stay untouched.
-    directory = "/storage/" + uuid + "/FireTVChannelManager"
+    name = "HD+_channel_order_" + stamp + "_TVGuide.csv"
+    # Use the same volume root as the manufacturer export. Never overwrite an existing file.
+    directory = "/storage/" + uuid
     path = directory + "/" + name
     temp = path + ".part"
     q = shlex.quote(temp)
@@ -184,6 +185,7 @@ async def stage(manager, original=False):
         raise HomeAssistantError("Zieldatei nicht eindeutig oder nicht beschreibbar.")
     try:
         for offset in range(0, len(raw), 2048):
+            manager.notify(f"CSV-Übertragung: {offset} / {len(raw)} Bytes")
             if manager.cancel:
                 raise HomeAssistantError("Übertragung abgebrochen.")
             block = base64.b64encode(raw[offset:offset+2048]).decode("ascii")
@@ -200,4 +202,4 @@ async def stage(manager, original=False):
         await manager.command("rm -f " + q)
     data["staged"] = {"path": path, "sha256": digest, "original": original, "count": len(after)}
     await manager.store.async_save(data)
-    manager.notify(f"{len(after)} Sender auf virtuellen Datenträger übertragen und per SHA-256 geprüft.\nDatei: {path}\nNoch nicht importiert. Die Senderreihenfolge am TV bleibt unverändert.")
+    manager.notify(f"{len(after)} Sender auf virtuellen Datenträger übertragen und per SHA-256 geprüft.\nDatei: {path}\n" + ("Originalsenderliste bereit." if original else f"TV Guide: {preview['matched']} von {preview['requested']} zugeordnet.") + "\nNoch nicht importiert. Die Senderreihenfolge am TV bleibt unverändert.")
