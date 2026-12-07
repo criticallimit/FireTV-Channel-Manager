@@ -1,7 +1,7 @@
 {
   "domain": "firetv_channel_manager",
   "name": "Fire TV Channel Manager",
-  "version": "0.1.11",
+  "version": "0.1.12",
   "config_flow": true,
   "dependencies": [
     "androidtv"
