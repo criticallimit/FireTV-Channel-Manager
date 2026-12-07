@@ -12,6 +12,52 @@ from homeassistant.exceptions import HomeAssistantError
 def normalized(name):
     return "".join(c for c in unicodedata.normalize("NFKC", name).casefold() if c.isalnum())
 
+
+def station_key(name):
+    name = unicodedata.normalize("NFKC", name).casefold().strip()
+    name = re.sub(r"\s+(?:uhd|hd|sd)$", "", name)
+    aliases = {"superrtl": "toggo", "ard": "daserste"}
+    key = normalized(name)
+    return aliases.get(key, key)
+
+def quality(name):
+    return 2 if re.search(r"\sHD$", name, re.I) else 0 if re.search(r"\sUHD$", name, re.I) else 1
+
+def build_preview(rows, guide):
+    if not rows or any(len(row) != 7 or not row[1].isdigit() or not row[3] or not row[4] for row in rows):
+        raise HomeAssistantError("Unbekanntes HD+-CSV-Format; keine Änderung.")
+    if len({row[1] for row in rows}) != len(rows):
+        raise HomeAssistantError("Doppelte Programmplätze; keine Änderung.")
+    chosen = []
+    preview = []
+    used = set()
+    for pos, channel in enumerate(guide, 1):
+        name = channel["name"]
+        key = station_key(name)
+        matches = [i for i, row in enumerate(rows) if station_key(row[4]) == key]
+        if not matches and key in {"wdr", "ndr", "mdr", "rbb", "br", "swr", "hr", "srfernsehen"}:
+            candidates = [i for i, row in enumerate(rows) if station_key(row[4]).startswith(key)]
+            preview.append(f"{pos}. {name}: Regionalvarianten: " + ", ".join(dict.fromkeys(rows[i][4] for i in candidates))[:600] if candidates else f"{pos}. {name}: nicht gefunden")
+            continue
+        if not matches:
+            preview.append(f"{pos}. {name}: nicht gefunden")
+            continue
+        best_quality = max(quality(rows[i][4]) for i in matches)
+        best = [i for i in matches if quality(rows[i][4]) == best_quality]
+        if len(best) != 1 or best[0] in used:
+            preview.append(f"{pos}. {name}: mehrdeutig: " + ", ".join(f"{rows[i][4]} ({rows[i][1]}, {rows[i][3]})" for i in best)[:600])
+            continue
+        idx = best[0]
+        used.add(idx)
+        chosen.append(idx)
+        preview.append(f"{pos}. {name} -> {rows[idx][4]} (bisher {rows[idx][1]})")
+    result = []
+    for pos, idx in enumerate(chosen + [i for i in range(len(rows)) if i not in used], 1):
+        row = rows[idx].copy()
+        row[1] = str(pos)
+        result.append(row)
+    return chosen, preview, result
+
 async def prepare(manager):
     if not manager.hass.services.has_service("tv_guide", "get_personal_channels"):
         raise HomeAssistantError("TV Guide ist nicht geladen.")
@@ -70,21 +116,11 @@ async def prepare(manager):
     existing["native_latest"] = record
     existing["guide_order"] = [{"id": i, "name": channels[i]} for i in order]
     await manager.store.async_save(existing)
-    # Exact-name matching only; report candidates without changing TV data.
-    wanted = {normalized(channels[i]) for i in order}
-    scores = {}
-    for row in rows:
-        for index, value in enumerate(row):
-            if normalized(value) in wanted:
-                scores[index] = scores.get(index, 0) + 1
-    preview = []
-    if scores:
-        col = max(scores, key=scores.get)
-        by_name = {}
-        for row in rows:
-            if len(row) > col:
-                by_name.setdefault(normalized(row[col]), []).append(row[col])
-        for pos, i in enumerate(order, 1):
-            matches = by_name.get(normalized(channels[i]), [])
-            preview.append(f"{pos}. {channels[i]}: " + ("eindeutig" if len(matches)==1 else "mehrdeutig" if matches else "nicht gefunden"))
-    manager.notify(f"Original-CSV gesichert: {name}, {size} Bytes, {len(rows)} CSV-Zeilen.\nTV Guide: {len(order)} Sender.\nTrennzeichen: {dialect.delimiter!r}\nErste CSV-Zeilen: {rows[:3]!r}\n" + "\n".join(preview) + "\nNur Vorbereitung; kein Import ausgeführt.")
+    chosen, preview, planned = build_preview(rows, existing["guide_order"])
+    # Preview only: do not place a candidate on the TV before validating import semantics.
+    out = io.StringIO(newline="")
+    csv.writer(out, dialect, lineterminator="\r\n" if "\r\n" in text else "\n").writerows(planned)
+    candidate = out.getvalue().encode("utf-8-sig" if raw.startswith(b"\xef\xbb\xbf") else "utf-8")
+    existing["guide_preview"] = {"matched": len(chosen), "requested": len(order), "lines": preview, "candidate_base64": base64.b64encode(candidate).decode("ascii"), "source_sha256": digest}
+    await manager.store.async_save(existing)
+    manager.notify(f"Original-CSV gesichert: {len(rows)} Sender.\nTV Guide: {len(order)} Sender; {len(chosen)} eindeutig zugeordnet.\n" + "\n".join(preview) + "\nVorschau lokal gespeichert; kein Import ausgeführt.")
