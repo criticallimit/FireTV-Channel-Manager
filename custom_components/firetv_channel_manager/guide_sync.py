@@ -61,7 +61,8 @@ def build_preview(rows, guide):
         note = " [Regionalvorgabe]" if key in regional else " [bisher niedrigster Programmplatz]" if len(best) > 1 else ""
         preview.append(f"{pos}. {name} -> {rows[idx][4]} (bisher {rows[idx][1]})" + note)
     result = []
-    for pos, idx in enumerate(chosen + sorted((i for i in range(len(rows)) if i not in used), key=lambda i: int(rows[i][1])), 1):
+    slots = sorted(int(row[1]) for row in rows)
+    for pos, idx in zip(slots, chosen + sorted((i for i in range(len(rows)) if i not in used), key=lambda i: int(rows[i][1]))):
         row = rows[idx].copy()
         row[1] = str(pos)
         result.append(row)
@@ -133,3 +134,70 @@ async def prepare(manager):
     existing["guide_preview"] = {"matched": len(chosen), "requested": len(order), "lines": preview, "candidate_base64": base64.b64encode(candidate).decode("ascii"), "source_sha256": digest}
     await manager.store.async_save(existing)
     manager.notify(f"Original-CSV gesichert: {len(rows)} Sender.\nTV Guide: {len(order)} Sender; {len(chosen)} eindeutig zugeordnet.\n" + "\n".join(preview) + "\nVorschau lokal gespeichert; kein Import ausgeführt.")
+
+
+async def stage(manager, original=False):
+    """Transfer a verified copy, never overwrite a manufacturer export."""
+    data = await manager.store.async_load() or {}
+    record = data.get("native_original")
+    preview = data.get("guide_preview")
+    if not record:
+        raise HomeAssistantError("Original-CSV fehlt. Zuerst TV Guide abgleichen.")
+    if not original and not preview:
+        raise HomeAssistantError("Keine aktuelle TV-Guide-Vorschau vorhanden.")
+    if not original and not preview.get("matched"):
+        raise HomeAssistantError("Keine Sender eindeutig zugeordnet.")
+    if not original and preview.get("source_sha256") != data.get("native_latest", {}).get("sha256"):
+        raise HomeAssistantError("Vorschau veraltet.")
+    if not original:
+        payload = await manager.hass.services.async_call("tv_guide", "get_personal_channels", {}, blocking=True, return_response=True)
+        if payload.get("order") != [item["id"] for item in data.get("guide_order", [])]:
+            raise HomeAssistantError("TV Guide wurde geändert. Bitte neu abgleichen.")
+    raw = base64.b64decode(record["base64"] if original else preview["candidate_base64"], validate=True)
+    source = base64.b64decode(record["base64"] if original else data["native_latest"]["base64"], validate=True)
+    if original and hashlib.sha256(raw).hexdigest() != record["sha256"]:
+        raise HomeAssistantError("Original-Prüfsumme ungültig.")
+    def parsed(value):
+        text = value.decode("utf-8-sig")
+        return list(csv.reader(io.StringIO(text, newline=""), csv.Sniffer().sniff(text[:8192], delimiters=",;\t")))
+    from collections import Counter
+    before, after = parsed(source), parsed(raw)
+    if Counter(tuple(row[:1] + row[2:]) for row in before) != Counter(tuple(row[:1] + row[2:]) for row in after):
+        raise HomeAssistantError("Senderdaten wurden verändert; Übertragung abgebrochen.")
+    if Counter(row[1] for row in before) != Counter(row[1] for row in after):
+        raise HomeAssistantError("Programmplatzbestand verändert; Übertragung abgebrochen.")
+    volumes = await manager.command("sm list-volumes public")
+    uuids = re.findall(r"(?m)^public:[0-9,]+\s+mounted\s+([A-Fa-f0-9]{4}-[A-Fa-f0-9]{4})\s*$", volumes)
+    if len(uuids) != 1:
+        raise HomeAssistantError("Öffentlicher Datenträger nicht eindeutig. Keine Formatierung vorgenommen.")
+    uuid = uuids[0]
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+    name = "HD+_channel_order_" + stamp + ".csv"
+    # Place staged files in a separate directory; manufacturer exports stay untouched.
+    directory = "/storage/" + uuid + "/FireTVChannelManager"
+    path = directory + "/" + name
+    temp = path + ".part"
+    q = shlex.quote(temp)
+    digest = hashlib.sha256(raw).hexdigest()
+    result = await manager.command("mkdir -p " + shlex.quote(directory) + " && test ! -e " + shlex.quote(path) + " && test ! -e " + q + " && : > " + q + " && echo READY")
+    if result.strip() != "READY":
+        raise HomeAssistantError("Zieldatei nicht eindeutig oder nicht beschreibbar.")
+    try:
+        for offset in range(0, len(raw), 2048):
+            if manager.cancel:
+                raise HomeAssistantError("Übertragung abgebrochen.")
+            block = base64.b64encode(raw[offset:offset+2048]).decode("ascii")
+            result = await manager.command("printf %s " + shlex.quote(block) + " | base64 -d >> " + q + " && echo OK")
+            if result.strip() != "OK":
+                raise HomeAssistantError("Dateiübertragung fehlgeschlagen.")
+        result = await manager.command("sha256sum " + q)
+        if not result.split() or result.split()[0].lower() != digest:
+            raise HomeAssistantError("Prüfsumme auf dem Fernseher stimmt nicht.")
+        result = await manager.command("test ! -e " + shlex.quote(path) + " && mv " + q + " " + shlex.quote(path) + " && echo OK")
+        if result.strip() != "OK":
+            raise HomeAssistantError("Datei konnte nicht abgeschlossen werden.")
+    finally:
+        await manager.command("rm -f " + q)
+    data["staged"] = {"path": path, "sha256": digest, "original": original, "count": len(after)}
+    await manager.store.async_save(data)
+    manager.notify(f"{len(after)} Sender auf virtuellen Datenträger übertragen und per SHA-256 geprüft.\nDatei: {path}\nNoch nicht importiert. Die Senderreihenfolge am TV bleibt unverändert.")
