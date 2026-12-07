@@ -61,7 +61,7 @@ class ProbeButton(ButtonEntity):
                     raise HomeAssistantError(result)
                 for _ in range(15):
                     await asyncio.sleep(2)
-                    report = await self.command("logcat -d -s ChannelProbe:I")
+                    report = await self.command("logcat -d --pid=$(pidof " + PACKAGE + ") -s ChannelProbe:I")
                     if "DIAGNOSE_012_COMPLETE" in report:
                         persistent_notification.async_create(self.hass, report[-12000:], title="Fire TV Channel Manager")
                         break
