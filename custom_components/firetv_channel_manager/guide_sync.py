@@ -241,3 +241,55 @@ async def stage(manager, original=False):
     data["staged"] = {"path": path, "sha256": digest, "original": original, "count": len(after), "expected_prefix": [{"number": int(row[1]), "name": row[4], "dvb_id": row[3]} for row in after[:(50 if original else preview["matched"])]]}
     await manager.store.async_save(data)
     manager.notify(f"{len(after)} Sender auf virtuellen Datenträger übertragen und per SHA-256 geprüft.\nDatei: {path}\n" + ("Originalsenderliste bereit." if original else f"TV Guide: {preview['matched']} von {preview['requested']} zugeordnet.") + "\nNoch nicht importiert. Die Senderreihenfolge am TV bleibt unverändert.")
+
+
+async def export_paths(manager):
+    volumes = await manager.command("sm list-volumes public")
+    uuids = re.findall(r"(?m)^public:[0-9,]+\s+mounted\s+([A-Fa-f0-9]{4}-[A-Fa-f0-9]{4})\s*$", volumes)
+    if len(uuids) != 1:
+        raise HomeAssistantError("Öffentlicher Datenträger nicht eindeutig.")
+    folder = "/storage/" + uuids[0]
+    result = await manager.command("ls -1 " + shlex.quote(folder) + " && echo LIST_OK")
+    if "LIST_OK" not in result.splitlines():
+        raise HomeAssistantError("Datenträger konnte nicht gelesen werden.")
+    return {folder + "/" + n.strip() for n in result.splitlines() if re.fullmatch(r"HD\+_channel_order_\d{14}\.csv", n.strip())}
+
+async def read_verified(manager, path):
+    q = shlex.quote(path)
+    size = (await manager.command("wc -c < " + q)).strip()
+    if not size.isdecimal() or not 0 < int(size) <= 2_000_000:
+        raise HomeAssistantError("Ungültige Exportgröße.")
+    size = int(size)
+    parts = []
+    for offset in range(0, size, 3072):
+        if manager.cancel:
+            raise HomeAssistantError("Vorgang abgebrochen.")
+        response = await manager.command(f"dd if={q} bs=3072 skip={offset // 3072} count=1 2>/dev/null | base64")
+        part = base64.b64decode("".join(response.split()), validate=True)
+        if len(part) != min(3072, size-offset):
+            raise HomeAssistantError("Export unvollständig.")
+        parts.append(part)
+    raw = b"".join(parts)
+    digest = hashlib.sha256(raw).hexdigest()
+    remote = (await manager.command("sha256sum " + q)).split()
+    if not remote or remote[0].lower() != digest:
+        raise HomeAssistantError("Export-Prüfsumme falsch.")
+    return raw
+
+def compare_exports(expected, actual):
+    def parse(raw):
+        rows = list(csv.reader(io.StringIO(raw.decode("utf-8-sig"), newline="")))
+        if not rows or any(len(r) != 7 or not r[1].isdigit() or not r[3] or not r[4] for r in rows):
+            raise HomeAssistantError("Unbekanntes CSV-Format.")
+        return rows
+    wanted, observed = parse(expected), parse(actual)
+    def keyed(rows):
+        return {int(r[1]): (r[3], r[4]) for r in rows}
+    w, a = keyed(wanted), keyed(observed)
+    diffs = []
+    for slot in sorted(set(w) | set(a)):
+        if w.get(slot) != a.get(slot):
+            diffs.append(f"{slot}: Soll {w.get(slot, ('-', '-'))[1]} [{w.get(slot, ('-', '-'))[0]}] | Ist {a.get(slot, ('-', '-'))[1]} [{a.get(slot, ('-', '-'))[0]}]")
+    same_inventory = Counter(r[3] for r in wanted) == Counter(r[3] for r in observed)
+    unique_slots = len(w) == len(wanted) and len(a) == len(observed)
+    return {"expected_count": len(wanted), "actual_count": len(observed), "same_inventory": same_inventory, "unique_slots": unique_slots, "differences": diffs, "verified": same_inventory and unique_slots and not diffs}
