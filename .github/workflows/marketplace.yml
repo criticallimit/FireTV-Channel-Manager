@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: |
           python -m compileall -q custom_components
-          python -c 'import json; assert json.load(open("custom_components/firetv_channel_manager/manifest.json"))["version"] == "0.1.10"'
+          python -c 'import json; assert json.load(open("custom_components/firetv_channel_manager/manifest.json"))["version"] == "0.1.11"'
           python - <<'PY'
           import sys, types, runpy
           from collections import Counter
@@ -35,10 +35,28 @@ jobs:
           assert Counter(tuple(x[:1]+x[2:]) for x in result)==Counter(tuple(x[:1]+x[2:]) for x in rows)
           assert len({x[1] for x in result})==len(rows)
           print("BR/SWR order, channel preservation and unique slots verified")
+          import random
+          rng = random.Random(42)
+          for n in (1, 10, 50, 1049):
+              for k in sorted({1, min(n, 5), min(n, 50), n}):
+                  slots = sorted(rng.sample(range(1, n*3+1), n))
+                  rows = [["",str(slots[i]),"",f"test-{i}",f"Station {i} HD","DAS1","1"] for i in range(n)]
+                  rng.shuffle(rows)
+                  indices = rng.sample(range(n), k)
+                  guide = [{"name":f"Station {i}"} for i in indices]
+                  chosen, preview, result = build(rows, guide)
+                  assert len(chosen)==k
+                  assert [row[3] for row in result[:k]]==[f"test-{i}" for i in indices]
+                  assert [int(row[1]) for row in result[:k]]==list(range(1,k+1))
+                  assert len(result)==n
+                  assert len({int(row[1]) for row in result})==n
+                  assert Counter(tuple(x[:1]+x[2:]) for x in result)==Counter(tuple(x[:1]+x[2:]) for x in rows)
+                  assert [x[3] for x in result[k:]]==[x[3] for x in sorted(rows,key=lambda x:int(x[1])) if x[3] not in {f"test-{i}" for i in indices}]
+          print("General order and preservation verified for up to 1049 channels")
           PY
           cd custom_components/firetv_channel_manager
           zip -r ../../firetv_channel_manager.zip . -x '*/__pycache__/*' '__pycache__/*' '*.apk'
       - run: |
-          gh release create v0.1.10 firetv_channel_manager.zip --target "$GITHUB_SHA" --title "0.1.10 - HD+ Sicherung" --notes "Small bugfixes"
+          gh release create v0.1.11 firetv_channel_manager.zip --target "$GITHUB_SHA" --title "0.1.11 - HD+ Sicherung" --notes "Small bugfixes"
         env:
           GH_TOKEN: ${{ github.token }}
