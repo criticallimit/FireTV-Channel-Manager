@@ -8,7 +8,9 @@ from homeassistant.components import persistent_notification
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.storage import Store
-from .guide_sync import prepare, stage
+from .guide_sync import prepare, stage, export_paths, read_verified, compare_exports
+import hashlib
+import base64
 
 DOMAIN = "firetv_channel_manager"
 ROW = re.compile(r"^(\d+), (.+?), Kontrollkästchen (?:nicht ausgewählt|ausgewählt)(?:,.*)?$")
@@ -166,7 +168,9 @@ class Manager:
             raise HomeAssistantError("Importdatei fehlt oder wurde verändert.")
         self.notify("Importdialog wird geöffnet. Fernseher bitte nicht bedienen.")
         await self.open_hdplus()
-        await self.key(82)
+        root = ET.fromstring(await self.xml())
+        if not any(n.get("text") == "Sender importieren" for n in root.iter("node")):
+            await self.key(82)
         await self.select("Sender importieren")
         root = ET.fromstring(await self.xml())
         labels = list(dict.fromkeys(v for node in root.iter("node") for v in (node.get("text", ""), node.get("content-desc", "")) if v))
@@ -182,38 +186,46 @@ class Manager:
     async def verify_order(self):
         data = await self.store.async_load() or {}
         staged = data.get("staged") or {}
-        expected = staged.get("expected_prefix")
-        if not expected:
-            raise HomeAssistantError("Zuerst neue CSV übertragen und importieren.")
-        # Read only actual visible TV rows; never confuse staged CSV with installed order.
+        path = staged.get("path", "")
+        if not re.fullmatch(r"/storage/[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}/(?:FireTVChannelManager/)?HD\+_channel_order_\d{14}(?:_TVGuide)?\.csv", path):
+            raise HomeAssistantError("Zuerst CSV übertragen und importieren.")
+        expected = await read_verified(self, path)
+        if hashlib.sha256(expected).hexdigest() != staged.get("sha256"):
+            raise HomeAssistantError("Importdatei verändert.")
+        before = await export_paths(self)
+        self.notify("Aktuelle Senderliste wird für den Soll-Ist-Vergleich exportiert. Fernseher bitte nicht bedienen.")
         await self.open_hdplus()
-        actual = {}
-        for _ in range(45):
-            root, total, rows, focus = parse_page(await self.xml())
-            actual.update(rows)
-            if all(item["number"] in actual for item in expected):
-                mismatches = [f'{item["number"]}: erwartet {item["name"]}, TV: {actual[item["number"]]["name"]}' for item in expected if actual[item["number"]]["name"] != item["name"]]
-                self.notify(f"TV-Senderbestand: {total}; erwartet: {staged['count']}.\n" + ("\n".join(mismatches) if mismatches else "Alle bevorzugten Programmplätze stimmen mit der übertragenen Datei überein.") + ("\nSenderanzahl abweichend!" if total != staged["count"] else "") + "\nPrüfung anhand sichtbarer Sendernamen, nicht DVB-Kennungen.")
+        root = ET.fromstring(await self.xml())
+        labels = {n.get("text", "") for n in root.iter("node")}
+        if "Sender exportieren" not in labels:
+            await self.key(82)
+        await self.select("Sender exportieren")
+        # Only confirm the known export dialog; never confirm an unknown screen.
+        root = ET.fromstring(await self.xml())
+        labels = [v for n in root.iter("node") for v in (n.get("text", ""), n.get("content-desc", "")) if v]
+        joined = " ".join(labels).casefold()
+        if "weiter" in [v.casefold() for v in labels] and ("usb" in joined or "export" in joined):
+            await self.select("Weiter")
+        elif "weiter" in [v.casefold() for v in labels]:
+            raise HomeAssistantError("Unbekannter Exportdialog: " + " | ".join(labels)[:1500])
+        for _ in range(20):
+            if self.cancel:
+                raise HomeAssistantError("Prüfung abgebrochen.")
+            fresh = await export_paths(self) - before
+            if len(fresh) > 1:
+                raise HomeAssistantError("Mehrere neue Exporte; Prüfung nicht eindeutig.")
+            if fresh:
+                fresh_path = next(iter(fresh))
+                await asyncio.sleep(2)
+                actual = await read_verified(self, fresh_path)
+                report = compare_exports(expected, actual)
+                data["last_verification"] = {**report, "path": fresh_path, "sha256": hashlib.sha256(actual).hexdigest(), "actual_base64": base64.b64encode(actual).decode("ascii"), "created": datetime.now(timezone.utc).isoformat()}
+                await self.store.async_save(data)
+                diffs = report["differences"]
+                self.notify(f"Frischer TV-Export: {fresh_path}\nSoll: {report['expected_count']} Sender; Ist: {report['actual_count']} Sender.\nDVB-Bestand identisch: {report['same_inventory']}; eindeutige Programmplätze: {report['unique_slots']}.\nAbweichende Plätze: {len(diffs)}.\n" + ("\n".join(diffs[:60]) if diffs else ("Reihenfolge verifiziert." if report["verified"] else "Bestand nicht verifiziert.")) + ("\nWeitere Abweichungen lokal gespeichert." if len(diffs)>60 else ""))
                 return
-            if focus is None:
-                raise HomeAssistantError("Kein Fokus in HD+-Liste.")
-            if "pill_root" in focus.get("resource-id", ""):
-                await self.key(20)
-                continue
-            parent = {child: node for node in root.iter("node") for child in node}
-            node = focus
-            while node is not None:
-                matches = [n for n in node.iter("node") if ROW.fullmatch(n.get("text", ""))]
-                if len(matches) == 1:
-                    break
-                if len(matches) > 1:
-                    node = None
-                    break
-                node = parent.get(node)
-            if node is None:
-                raise HomeAssistantError("Fokus nicht auf Senderzeile; Prüfung gestoppt.")
-            await self.key(20, 20, 20, 20)
-        raise HomeAssistantError("Programmplatzprüfung unvollständig; kein Erfolg bestätigt.")
+            await asyncio.sleep(2)
+        raise HomeAssistantError("Kein neuer nativer Export gefunden; keine Reihenfolge bestätigt.")
 
     async def status(self):
         data = await self.store.async_load() or {}
