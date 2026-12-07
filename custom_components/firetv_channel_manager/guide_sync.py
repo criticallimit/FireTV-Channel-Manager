@@ -26,7 +26,7 @@ def quality(name):
 def build_preview(rows, guide):
     if not rows or any(len(row) != 7 or not row[1].isdigit() or not row[3] or not row[4] for row in rows):
         raise HomeAssistantError("Unbekanntes HD+-CSV-Format; keine Änderung.")
-    if len({row[1] for row in rows}) != len(rows):
+    if len({int(row[1]) for row in rows}) != len(rows) or any(int(row[1]) < 1 for row in rows):
         raise HomeAssistantError("Doppelte Programmplätze; keine Änderung.")
     regional = {"ndr": "NDR FS NDS HD", "wdr": "WDR HD Duisburg", "mdr": "MDR Thüringen HD", "rbb": "rbb Berlin HD", "br": "BR Fernsehen Süd HD", "swr": "SWR BW HD", "hr": "hr-fernsehen HD"}
     chosen = []
@@ -63,11 +63,16 @@ def build_preview(rows, guide):
         note = " [Regionalvorgabe]" if key in regional else " [bisher niedrigster Programmplatz]" if len(best) > 1 else ""
         preview.append(f"{pos}. {name} -> {rows[idx][4]} (bisher {rows[idx][1]})" + note)
     result = []
-    slots = sorted(int(row[1]) for row in rows)
+    # The personal guide occupies exact consecutive slots, even if the native export has gaps.
+    # Keep every other station once, in its previous relative order.
+    slots = list(range(1, len(chosen) + 1))
+    slots += sorted(int(row[1]) for row in rows if int(row[1]) > len(chosen))[:len(rows)-len(chosen)]
     for pos, idx in zip(slots, chosen + sorted((i for i in range(len(rows)) if i not in used), key=lambda i: int(rows[i][1]))):
         row = rows[idx].copy()
         row[1] = str(pos)
         result.append(row)
+    if len(result) != len(rows) or any(result[i][3] != rows[idx][3] or int(result[i][1]) != i + 1 for i, idx in enumerate(chosen)):
+        raise HomeAssistantError("Zielreihenfolge fehlerhaft; keine Änderung.")
     return chosen, preview, result
 
 async def prepare(manager, notify=True):
@@ -137,7 +142,7 @@ async def prepare(manager, notify=True):
     out = io.StringIO(newline="")
     csv.writer(out, dialect, lineterminator="\r\n" if "\r\n" in text else "\n").writerows(planned)
     candidate = out.getvalue().encode("utf-8-sig" if raw.startswith(b"\xef\xbb\xbf") else "utf-8")
-    existing["guide_preview"] = {"matched": len(chosen), "requested": len(order), "lines": preview, "candidate_base64": base64.b64encode(candidate).decode("ascii"), "source_sha256": digest}
+    existing["guide_preview"] = {"matched": len(chosen), "requested": len(order), "lines": preview, "candidate_base64": base64.b64encode(candidate).decode("ascii"), "source_sha256": digest, "expected_prefix": [{"number": int(row[1]), "name": row[4], "dvb_id": row[3]} for row in planned[:len(chosen)]]}
     await manager.store.async_save(existing)
     if notify:
         manager.notify(f"Original-CSV gesichert: {len(rows)} Sender.\nTV Guide: {len(order)} Sender; {len(chosen)} eindeutig zugeordnet.\n" + "\n".join(preview) + "\nVorschau lokal gespeichert; kein Import ausgeführt.")
@@ -171,8 +176,10 @@ async def stage(manager, original=False):
     before, after = parsed(source), parsed(raw)
     if Counter(tuple(row[:1] + row[2:]) for row in before) != Counter(tuple(row[:1] + row[2:]) for row in after):
         raise HomeAssistantError("Senderdaten wurden verändert; Übertragung abgebrochen.")
-    if Counter(row[1] for row in before) != Counter(row[1] for row in after):
-        raise HomeAssistantError("Programmplatzbestand verändert; Übertragung abgebrochen.")
+    if len({int(row[1]) for row in after}) != len(after) or any(int(row[1]) < 1 for row in after):
+        raise HomeAssistantError("Ungültige oder doppelte Programmplätze; Übertragung abgebrochen.")
+    if not original and any(int(row[1]) != i for i, row in enumerate(after[:preview["matched"]], 1)):
+        raise HomeAssistantError("TV-Guide-Zielplätze nicht fortlaufend.")
     volumes = await manager.command("sm list-volumes public")
     uuids = re.findall(r"(?m)^public:[0-9,]+\s+mounted\s+([A-Fa-f0-9]{4}-[A-Fa-f0-9]{4})\s*$", volumes)
     if len(uuids) != 1:
@@ -210,6 +217,6 @@ async def stage(manager, original=False):
             raise HomeAssistantError("Datei konnte nicht abgeschlossen werden.")
     finally:
         await manager.command("rm -f " + q)
-    data["staged"] = {"path": path, "sha256": digest, "original": original, "count": len(after)}
+    data["staged"] = {"path": path, "sha256": digest, "original": original, "count": len(after), "expected_prefix": [{"number": int(row[1]), "name": row[4], "dvb_id": row[3]} for row in after[:(50 if original else preview["matched"])]]}
     await manager.store.async_save(data)
     manager.notify(f"{len(after)} Sender auf virtuellen Datenträger übertragen und per SHA-256 geprüft.\nDatei: {path}\n" + ("Originalsenderliste bereit." if original else f"TV Guide: {preview['matched']} von {preview['requested']} zugeordnet.") + "\nNoch nicht importiert. Die Senderreihenfolge am TV bleibt unverändert.")
