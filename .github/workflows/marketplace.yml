@@ -13,10 +13,32 @@ jobs:
       - uses: actions/checkout@v4
       - run: |
           python -m compileall -q custom_components
-          python -c 'import json; assert json.load(open("custom_components/firetv_channel_manager/manifest.json"))["version"] == "0.1.9"'
+          python -c 'import json; assert json.load(open("custom_components/firetv_channel_manager/manifest.json"))["version"] == "0.1.10"'
+          python - <<'PY'
+          import sys, types, runpy
+          from collections import Counter
+          ha = types.ModuleType("homeassistant")
+          exc = types.ModuleType("homeassistant.exceptions")
+          exc.HomeAssistantError = RuntimeError
+          sys.modules["homeassistant"] = ha
+          sys.modules["homeassistant.exceptions"] = exc
+          build = runpy.run_path("custom_components/firetv_channel_manager/guide_sync.py")["build_preview"]
+          names = ["Das Erste HD","ZDF HD","RTL HD","SAT.1 HD","ProSieben HD","kabel eins HD","RTLZWEI HD","VOX HD","arte HD","3sat HD","NDR FS NDS HD","WDR HD Duisburg","MDR Thüringen HD","rbb Berlin HD","BR Fernsehen Nord HD","BR Fernsehen Süd HD","SWR BW HD"]
+          rows = [["",str(i+1 if i<14 else i+2),"",f"id-{i}",name,"DAS1","1"] for i,name in enumerate(names)]
+          guide = [{"name":name} for name in names[:14]] + [{"name":"BR"},{"name":"SWR"}]
+          chosen, preview, result = build(rows, guide)
+          assert len(chosen)==16
+          assert result[14][1:5]==["15","","id-15","BR Fernsehen Süd HD"]
+          assert result[15][1:5]==["16","","id-16","SWR BW HD"]
+          assert result[16][4]=="BR Fernsehen Nord HD"
+          assert len(result)==len(rows)
+          assert Counter(tuple(x[:1]+x[2:]) for x in result)==Counter(tuple(x[:1]+x[2:]) for x in rows)
+          assert len({x[1] for x in result})==len(rows)
+          print("BR/SWR order, channel preservation and unique slots verified")
+          PY
           cd custom_components/firetv_channel_manager
           zip -r ../../firetv_channel_manager.zip . -x '*/__pycache__/*' '__pycache__/*' '*.apk'
       - run: |
-          gh release create v0.1.9 firetv_channel_manager.zip --target "$GITHUB_SHA" --title "0.1.9 - HD+ Sicherung" --notes "Small bugfixes"
+          gh release create v0.1.10 firetv_channel_manager.zip --target "$GITHUB_SHA" --title "0.1.10 - HD+ Sicherung" --notes "Small bugfixes"
         env:
           GH_TOKEN: ${{ github.token }}
