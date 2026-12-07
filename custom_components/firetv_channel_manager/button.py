@@ -7,7 +7,7 @@ from homeassistant.components import persistent_notification
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.storage import Store
-from .guide_sync import prepare
+from .guide_sync import prepare, stage
 
 DOMAIN = "firetv_channel_manager"
 ROW = re.compile(r"^(\d+), (.+?), Kontrollkästchen (?:nicht ausgewählt|ausgewählt)(?:,.*)?$")
@@ -220,14 +220,14 @@ class Manager:
 
 async def async_setup_entry(hass, entry, async_add_entities):
     manager = Manager(hass, entry)
-    async_add_entities([ManagerButton(entry, manager, kind) for kind in ("backup", "cancel", "status", "guide")])
+    async_add_entities([ManagerButton(entry, manager, kind) for kind in ("backup", "cancel", "status", "guide", "transfer", "original")])
 
 class ManagerButton(ButtonEntity):
     _attr_has_entity_name = True
     def __init__(self, entry, manager, kind):
         self.manager, self.kind = manager, kind
         self._attr_unique_id = f"{entry.entry_id}_{kind}"
-        self._attr_name = {"backup": "HD+ Senderliste sichern", "cancel": "Sicherung abbrechen", "status": "Sicherungsstatus anzeigen", "guide": "TV Guide abgleichen und Original-CSV sichern"}[kind]
+        self._attr_name = {"backup": "HD+ Senderliste sichern", "cancel": "Sicherung abbrechen", "status": "Sicherungsstatus anzeigen", "guide": "TV Guide abgleichen und Original-CSV sichern", "transfer": "TV Guide CSV übertragen", "original": "Original-CSV zur Wiederherstellung übertragen"}[kind]
         self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Fire TV Channel Manager", manufacturer="Fire TV", model="HD+ Senderverwaltung")
     async def async_press(self):
         m = self.manager
@@ -244,6 +244,11 @@ class ManagerButton(ButtonEntity):
                 if self.kind == "guide":
                     m.cancel = False
                     await prepare(m)
+                elif self.kind in ("transfer", "original"):
+                    m.cancel = False
+                    if self.kind == "transfer":
+                        await prepare(m)
+                    await stage(m, original=self.kind == "original")
                 else:
                     await m.backup()
             except Exception as exc:
