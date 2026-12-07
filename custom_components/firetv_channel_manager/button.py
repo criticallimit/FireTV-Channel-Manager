@@ -179,6 +179,42 @@ class Manager:
         labels = list(dict.fromkeys(v for node in root.iter("node") for v in (node.get("text", ""), node.get("content-desc", "")) if v))
         self.notify("Richtige Importdatei ausgewählt. Weitere Importbestätigung nicht automatisch ausgelöst.\nDatei: " + filename + "\nMenü:\n" + "\n".join(labels)[:10000])
 
+    async def verify_order(self):
+        data = await self.store.async_load() or {}
+        staged = data.get("staged") or {}
+        expected = staged.get("expected_prefix")
+        if not expected:
+            raise HomeAssistantError("Zuerst neue CSV übertragen und importieren.")
+        # Read only actual visible TV rows; never confuse staged CSV with installed order.
+        await self.open_hdplus()
+        actual = {}
+        for _ in range(45):
+            root, total, rows, focus = parse_page(await self.xml())
+            actual.update(rows)
+            if all(item["number"] in actual for item in expected):
+                mismatches = [f'{item["number"]}: erwartet {item["name"]}, TV: {actual[item["number"]]["name"]}' for item in expected if actual[item["number"]]["name"] != item["name"]]
+                self.notify(f"TV-Senderbestand: {total}; erwartet: {staged['count']}.\n" + ("\n".join(mismatches) if mismatches else "Alle bevorzugten Programmplätze stimmen mit der übertragenen Datei überein.") + ("\nSenderanzahl abweichend!" if total != staged["count"] else "") + "\nPrüfung anhand sichtbarer Sendernamen, nicht DVB-Kennungen.")
+                return
+            if focus is None:
+                raise HomeAssistantError("Kein Fokus in HD+-Liste.")
+            if "pill_root" in focus.get("resource-id", ""):
+                await self.key(20)
+                continue
+            parent = {child: node for node in root.iter("node") for child in node}
+            node = focus
+            while node is not None:
+                matches = [n for n in node.iter("node") if ROW.fullmatch(n.get("text", ""))]
+                if len(matches) == 1:
+                    break
+                if len(matches) > 1:
+                    node = None
+                    break
+                node = parent.get(node)
+            if node is None:
+                raise HomeAssistantError("Fokus nicht auf Senderzeile; Prüfung gestoppt.")
+            await self.key(20, 20, 20, 20)
+        raise HomeAssistantError("Programmplatzprüfung unvollständig; kein Erfolg bestätigt.")
+
     async def status(self):
         data = await self.store.async_load() or {}
         original = data.get("native_original")
@@ -193,14 +229,14 @@ class Manager:
 
 async def async_setup_entry(hass, entry, async_add_entities):
     manager = Manager(hass, entry)
-    async_add_entities([ManagerButton(entry, manager, kind) for kind in ("cancel", "status", "guide", "transfer", "original", "import")])
+    async_add_entities([ManagerButton(entry, manager, kind) for kind in ("cancel", "status", "guide", "transfer", "original", "import", "verify")])
 
 class ManagerButton(ButtonEntity):
     _attr_has_entity_name = True
     def __init__(self, entry, manager, kind):
         self.manager, self.kind = manager, kind
         self._attr_unique_id = f"{entry.entry_id}_{kind}"
-        self._attr_name = {"backup": "HD+ Senderliste sichern", "cancel": "Sicherung abbrechen", "status": "Sicherungsstatus anzeigen", "guide": "TV Guide abgleichen und Original-CSV sichern", "transfer": "TV Guide CSV übertragen", "original": "Original-CSV zur Wiederherstellung übertragen", "import": "Nativen Senderimport öffnen"}[kind]
+        self._attr_name = {"backup": "HD+ Senderliste sichern", "cancel": "Sicherung abbrechen", "status": "Sicherungsstatus anzeigen", "guide": "TV Guide abgleichen und Original-CSV sichern", "transfer": "TV Guide CSV übertragen", "original": "Original-CSV zur Wiederherstellung übertragen", "import": "Nativen Senderimport öffnen", "verify": "TV-Senderreihenfolge überprüfen"}[kind]
         self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Fire TV Channel Manager", manufacturer="Fire TV", model="HD+ Senderverwaltung")
     async def async_press(self):
         m = self.manager
@@ -222,6 +258,9 @@ class ManagerButton(ButtonEntity):
                     if self.kind == "transfer":
                         await prepare(m, notify=False)
                     await stage(m, original=self.kind == "original")
+                elif self.kind == "verify":
+                    m.cancel = False
+                    await m.verify_order()
                 elif self.kind == "import":
                     m.cancel = False
                     await m.open_import()
