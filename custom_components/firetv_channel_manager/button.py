@@ -1,5 +1,6 @@
 import asyncio
 import re
+import shlex
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from homeassistant.components.button import ButtonEntity
@@ -152,82 +153,47 @@ class Manager:
                 await asyncio.sleep(1)
         raise HomeAssistantError("HD+-Senderliste nach Navigation nicht erkannt")
 
-    async def backup(self):
-        self.cancel = False
-        self.notify("Sicherung startet. Fernseher eingeschaltet lassen und nicht bedienen.")
+    async def open_import(self):
+        data = await self.store.async_load() or {}
+        staged = data.get("staged")
+        if not staged:
+            raise HomeAssistantError("Zuerst CSV übertragen.")
+        path = staged.get("path", "")
+        if not re.fullmatch(r"/storage/[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}/(?:FireTVChannelManager/)?HD\+_channel_order_\d{14}(?:_TVGuide)?\.csv", path):
+            raise HomeAssistantError("Ungültiger Importpfad.")
+        checksum = await self.command("sha256sum " + shlex.quote(path))
+        if not checksum.split() or checksum.split()[0].lower() != staged.get("sha256"):
+            raise HomeAssistantError("Importdatei fehlt oder wurde verändert.")
+        self.notify("Importdialog wird geöffnet. Fernseher bitte nicht bedienen.")
         await self.open_hdplus()
-        xml = await self.xml()
-        root, total, rows, focus = parse_page(xml)
-        if 1 not in rows:
-            raise HomeAssistantError("Bitte HD+-Liste am Anfang öffnen; keine Sicherung überschrieben.")
-        # From initial filter pill move down into list; verify focus before further navigation.
-        if focus is not None and "pill_root" in focus.get("resource-id", ""):
-            await self.key(20)
-        gathered = {}
-        last_max = 0
-        stalls = 0
-        for step in range(total * 2 + 20):
-            if self.cancel:
-                raise HomeAssistantError("Sicherung abgebrochen")
-            root, reported, rows, focus = parse_page(await self.xml())
-            if reported != total:
-                raise HomeAssistantError("Senderanzahl hat sich während der Sicherung geändert")
-            for number, row in rows.items():
-                if number in gathered and gathered[number] != row:
-                    raise HomeAssistantError("Senderliste hat sich während der Sicherung geändert")
-                gathered[number] = row
-            self.notify(f"HD+-Sicherung: {len(gathered)} von {total} Sendern erfasst.")
-            if len(gathered) == total:
-                current = {"source": "HD+", "created": datetime.now(timezone.utc).isoformat(), "count": total, "channels": [gathered[i] for i in sorted(gathered)]}
-                existing = await self.store.async_load() or {}
-                await self.store.async_save({"original": existing.get("original") or current, "latest": current})
-                self.notify(f"Sicherung vollständig: {total} HD+-Sender. Originalsicherung bleibt erhalten.")
-                return
-            # Verify focus belongs to a channel row, never press OK or operate edit buttons.
-            if focus is None:
-                raise HomeAssistantError("Kein fokussierter Sender erkannt")
-            labels = [n.get("text", "") for n in focus.iter("node")]
-            if not any(ROW.fullmatch(v) for v in labels):
-                # Some firmware focuses a child instead of the row; require its enclosing row.
-                parent = {child: node for node in root.iter("node") for child in node}
-                node = focus
-                found = False
-                while node in parent:
-                    node = parent[node]
-                    matches = [v for n in node.iter("node") if ROW.fullmatch(v := n.get("text", ""))]
-                    if len(matches) == 1:
-                        found = True
-                        break
-                    if len(matches) > 1:
-                        break
-                if not found:
-                    raise HomeAssistantError("Fokus liegt nicht auf einer Senderzeile; keine Tasten gesendet")
-            maximum = max(gathered)
-            stalls = stalls + 1 if maximum == last_max else 0
-            last_max = maximum
-            if stalls >= 5:
-                raise HomeAssistantError("Liste bewegt sich nicht weiter; keine Sicherung überschrieben")
-            await self.key(20, 20, 20, 20)
-        raise HomeAssistantError("Sicherung nicht vollständig; keine Sicherung überschrieben")
+        await self.key(82)
+        await self.select("Sender importieren")
+        root = ET.fromstring(await self.xml())
+        labels = list(dict.fromkeys(v for node in root.iter("node") for v in (node.get("text", ""), node.get("content-desc", "")) if v))
+        self.notify("Nativer Importdialog geöffnet; noch kein Import bestätigt.\nDatei: " + path + "\nMenü:\n" + "\n".join(labels)[:10000])
 
     async def status(self):
         data = await self.store.async_load() or {}
-        latest = data.get("latest")
-        if not latest:
-            self.notify("Noch keine vollständige Sicherung vorhanden.")
-        else:
-            self.notify(f"Letzte Sicherung: {latest['count']} Sender, {latest['created']}. Original: {data['original']['created']}.")
+        original = data.get("native_original")
+        staged = data.get("staged")
+        if not original:
+            self.notify("Noch keine native Originalsicherung vorhanden.")
+            return
+        message = f"Original gesichert: {original['name']} ({original['created']})"
+        if staged:
+            message += f"\nZuletzt übertragen: {staged['count']} Sender, {staged['path']}. Import nicht verifiziert."
+        self.notify(message)
 
 async def async_setup_entry(hass, entry, async_add_entities):
     manager = Manager(hass, entry)
-    async_add_entities([ManagerButton(entry, manager, kind) for kind in ("backup", "cancel", "status", "guide", "transfer", "original")])
+    async_add_entities([ManagerButton(entry, manager, kind) for kind in ("cancel", "status", "guide", "transfer", "original", "import")])
 
 class ManagerButton(ButtonEntity):
     _attr_has_entity_name = True
     def __init__(self, entry, manager, kind):
         self.manager, self.kind = manager, kind
         self._attr_unique_id = f"{entry.entry_id}_{kind}"
-        self._attr_name = {"backup": "HD+ Senderliste sichern", "cancel": "Sicherung abbrechen", "status": "Sicherungsstatus anzeigen", "guide": "TV Guide abgleichen und Original-CSV sichern", "transfer": "TV Guide CSV übertragen", "original": "Original-CSV zur Wiederherstellung übertragen"}[kind]
+        self._attr_name = {"backup": "HD+ Senderliste sichern", "cancel": "Sicherung abbrechen", "status": "Sicherungsstatus anzeigen", "guide": "TV Guide abgleichen und Original-CSV sichern", "transfer": "TV Guide CSV übertragen", "original": "Original-CSV zur Wiederherstellung übertragen", "import": "Nativen Senderimport öffnen"}[kind]
         self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Fire TV Channel Manager", manufacturer="Fire TV", model="HD+ Senderverwaltung")
     async def async_press(self):
         m = self.manager
@@ -247,10 +213,11 @@ class ManagerButton(ButtonEntity):
                 elif self.kind in ("transfer", "original"):
                     m.cancel = False
                     if self.kind == "transfer":
-                        await prepare(m)
+                        await prepare(m, notify=False)
                     await stage(m, original=self.kind == "original")
-                else:
-                    await m.backup()
+                elif self.kind == "import":
+                    m.cancel = False
+                    await m.open_import()
             except Exception as exc:
                 m.notify("Sicherung gestoppt: " + str(exc))
                 raise HomeAssistantError(str(exc)) from exc
