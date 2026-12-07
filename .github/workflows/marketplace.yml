@@ -1,0 +1,33 @@
+name: Build Marketplace release
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/marketplace.yml'
+      - 'custom_components/**'
+      - 'app/**'
+permissions:
+  contents: write
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - run: gradle assembleDebug --no-daemon
+      - run: |
+          python -m compileall -q custom_components
+          cp app/build/outputs/apk/debug/app-debug.apk custom_components/firetv_channel_manager/channelprobe.apk
+          cd custom_components/firetv_channel_manager
+          zip -r ../../firetv_channel_manager.zip . -x '*/__pycache__/*' '__pycache__/*'
+      - run: |
+          gh release view v0.1.1 >/dev/null 2>&1 || gh release create v0.1.1 --target "$GITHUB_SHA" --title "0.1.1 - Senderdiagnose" --notes "Read-only diagnosis; installation via existing ADB integration."
+          gh release upload v0.1.1 firetv_channel_manager.zip --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
