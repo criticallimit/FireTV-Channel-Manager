@@ -1,4 +1,5 @@
 """Read the manufacturer's exported CSV and the personal TV Guide order."""
+from collections import Counter
 import base64
 import csv
 import hashlib
@@ -33,6 +34,7 @@ def build_preview(rows, guide):
     preview = []
     used = set()
     used_ids = set()
+    used_keys = set()
     for pos, channel in enumerate(guide, 1):
         name = channel["name"]
         key = station_key(name)
@@ -53,26 +55,45 @@ def build_preview(rows, guide):
         best_quality = max(quality(rows[i][4]) for i in matches)
         best = [i for i in matches if quality(rows[i][4]) == best_quality]
         best.sort(key=lambda i: int(rows[i][1]))
-        if best[0] in used or rows[best[0]][3] in used_ids:
+        if best[0] in used or rows[best[0]][3] in used_ids or key in used_keys:
             preview.append(f"{pos}. {name}: mehrdeutig: " + ", ".join(f"{rows[i][4]} ({rows[i][1]}, {rows[i][3]})" for i in best)[:600])
             continue
         idx = best[0]
         used.add(idx)
         used_ids.add(rows[idx][3])
+        used_keys.add(key)
         chosen.append(idx)
         note = " [Regionalvorgabe]" if key in regional else " [bisher niedrigster Programmplatz]" if len(best) > 1 else ""
         preview.append(f"{pos}. {name} -> {rows[idx][4]} (bisher {rows[idx][1]})" + note)
-    result = []
-    # The personal guide occupies exact consecutive slots, even if the native export has gaps.
-    # Keep every other station once, in its previous relative order.
+    # Rebuild the entire permutation, not just selected examples.
+    remaining = sorted((i for i in range(len(rows)) if i not in used), key=lambda i: int(rows[i][1]))
+    permutation = chosen + remaining
+    if len(permutation) != len(rows) or set(permutation) != set(range(len(rows))):
+        raise HomeAssistantError("Senderbestand der Sortierung ungültig.")
+    # Keep existing tail slots where possible. If the original has gaps within
+    # the preferred range, allocate the missing tail slots beyond the maximum.
     slots = list(range(1, len(chosen) + 1))
-    slots += sorted(int(row[1]) for row in rows if int(row[1]) > len(chosen))[:len(rows)-len(chosen)]
-    for pos, idx in zip(slots, chosen + sorted((i for i in range(len(rows)) if i not in used), key=lambda i: int(rows[i][1]))):
+    tail = sorted(int(row[1]) for row in rows if int(row[1]) > len(chosen))
+    needed = len(remaining)
+    if len(tail) < needed:
+        highest = max([len(chosen)] + tail)
+        tail.extend(range(highest + 1, highest + 1 + needed - len(tail)))
+    slots.extend(tail[:needed])
+    result = []
+    for pos, idx in zip(slots, permutation):
         row = rows[idx].copy()
         row[1] = str(pos)
         result.append(row)
-    if len(result) != len(rows) or any(result[i][3] != rows[idx][3] or int(result[i][1]) != i + 1 for i, idx in enumerate(chosen)):
-        raise HomeAssistantError("Zielreihenfolge fehlerhaft; keine Änderung.")
+    if len(result) != len(rows) or len({int(row[1]) for row in result}) != len(rows):
+        raise HomeAssistantError("Programmplatzbestand ungültig.")
+    if Counter(tuple(row[:1] + row[2:]) for row in result) != Counter(tuple(row[:1] + row[2:]) for row in rows):
+        raise HomeAssistantError("Senderbestand verändert; keine Änderung.")
+    if any(result[i][3] != rows[idx][3] or int(result[i][1]) != i + 1 for i, idx in enumerate(chosen)):
+        raise HomeAssistantError("TV-Guide-Reihenfolge ungültig.")
+    if len({row[3] for row in result[:len(chosen)]}) != len(chosen):
+        raise HomeAssistantError("Doppelte DVB-Kennung im bevorzugten Bereich.")
+    if [tuple(row[:1] + row[2:]) for row in result[len(chosen):]] != [tuple(rows[i][:1] + rows[i][2:]) for i in remaining]:
+        raise HomeAssistantError("Restliche Senderreihenfolge verändert.")
     return chosen, preview, result
 
 async def prepare(manager, notify=True):
