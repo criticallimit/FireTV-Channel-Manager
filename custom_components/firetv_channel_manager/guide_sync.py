@@ -32,6 +32,7 @@ def build_preview(rows, guide):
     chosen = []
     preview = []
     used = set()
+    used_ids = set()
     for pos, channel in enumerate(guide, 1):
         name = channel["name"]
         key = station_key(name)
@@ -52,11 +53,12 @@ def build_preview(rows, guide):
         best_quality = max(quality(rows[i][4]) for i in matches)
         best = [i for i in matches if quality(rows[i][4]) == best_quality]
         best.sort(key=lambda i: int(rows[i][1]))
-        if best[0] in used:
+        if best[0] in used or rows[best[0]][3] in used_ids:
             preview.append(f"{pos}. {name}: mehrdeutig: " + ", ".join(f"{rows[i][4]} ({rows[i][1]}, {rows[i][3]})" for i in best)[:600])
             continue
         idx = best[0]
         used.add(idx)
+        used_ids.add(rows[idx][3])
         chosen.append(idx)
         note = " [Regionalvorgabe]" if key in regional else " [bisher niedrigster Programmplatz]" if len(best) > 1 else ""
         preview.append(f"{pos}. {name} -> {rows[idx][4]} (bisher {rows[idx][1]})" + note)
@@ -80,11 +82,15 @@ async def prepare(manager, notify=True):
     uuids = re.findall(r"(?m)^public:[0-9,]+\s+mounted\s+([A-Fa-f0-9]{4}-[A-Fa-f0-9]{4})\s*$", volumes)
     if not uuids:
         raise HomeAssistantError("Kein öffentlicher virtueller Datenträger gefunden.")
+    existing = await manager.store.async_load() or {}
+    staged_names = set(existing.get("generated_names", []))
+    if existing.get("staged"):
+        staged_names.add(existing["staged"]["path"].rsplit("/", 1)[-1])
     files = []
     for uuid in uuids:
         found = await manager.command("ls -1 /storage/" + uuid)
         for name in found.splitlines():
-            if re.fullmatch(r"HD\+_channel_order_\d{14}\.csv", name.strip()):
+            if name.strip() not in staged_names and re.fullmatch(r"HD\+_channel_order_\d{14}\.csv", name.strip()):
                 files.append((name.strip(), uuid))
     if not files:
         raise HomeAssistantError("Noch keine native HD+-Exportdatei gefunden.")
@@ -172,8 +178,10 @@ async def stage(manager, original=False):
     if len(uuids) != 1:
         raise HomeAssistantError("Öffentlicher Datenträger nicht eindeutig. Keine Formatierung vorgenommen.")
     uuid = uuids[0]
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
-    name = "HD+_channel_order_" + stamp + "_TVGuide.csv"
+    stamp = (await manager.command("date +%Y%m%d%H%M%S")).strip()
+    if not re.fullmatch(r"\d{14}", stamp):
+        raise HomeAssistantError("TV-Zeitstempel ungültig.")
+    name = "HD+_channel_order_" + stamp + ".csv"
     # Use the same volume root as the manufacturer export. Never overwrite an existing file.
     directory = "/storage/" + uuid
     path = directory + "/" + name
@@ -183,6 +191,8 @@ async def stage(manager, original=False):
     result = await manager.command("mkdir -p " + shlex.quote(directory) + " && test ! -e " + shlex.quote(path) + " && test ! -e " + q + " && : > " + q + " && echo READY")
     if result.strip() != "READY":
         raise HomeAssistantError("Zieldatei nicht eindeutig oder nicht beschreibbar.")
+    data["generated_names"] = sorted(set(data.get("generated_names", [])) | {name})
+    await manager.store.async_save(data)
     try:
         for offset in range(0, len(raw), 2048):
             manager.notify(f"CSV-Übertragung: {offset} / {len(raw)} Bytes")
