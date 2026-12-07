@@ -27,12 +27,19 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             StringBuilder report = new StringBuilder();
             String permission = "com.amazon.tv.permission.TIF_EXTENSION_ACCESS";
+            report.append("Diagnose 0.1.2\n");
+            for (String p : new String[]{ "com.android.providers.tv.permission.READ_EPG_DATA", "com.android.providers.tv.permission.ACCESS_ALL_EPG_DATA", "com.amazon.providers.tv.permission.READ_EPG_DATA" }) {
+                report.append(p).append(": ").append(checkSelfPermission(p)==PackageManager.PERMISSION_GRANTED ? "erteilt" : "nicht erteilt").append('\n');
+            }
             report.append("Amazon-Berechtigung: ").append(checkSelfPermission(permission)==PackageManager.PERMISSION_GRANTED ? "erteilt" : "nicht erteilt").append('\n');
             JSONObject result = new JSONObject();
             try {
                 result.put("permission_granted", checkSelfPermission(permission)==PackageManager.PERMISSION_GRANTED);
                 JSONArray probes = new JSONArray(); result.put("probes", probes);
-                for (String address : new String[]{"content://com.amazon.tv.livetv.tifextension/channel", "content://android.media.tv/channel"}) {
+                String input = "com.vewd.core.tis/.SatelliteHbbTvInputService";
+                String sat = android.media.tv.TvContract.buildChannelsUriForInput(input).toString();
+                String ext = "content://com.amazon.tv.livetv.tifextension/channel";
+                for (String address : new String[]{ext, Uri.parse(ext).buildUpon().appendQueryParameter("input",input).build().toString(), "content://android.media.tv/channel", sat}) {
                     JSONObject item = new JSONObject(); probes.put(item); item.put("uri", address);
                     report.append('\n').append(address).append('\n');
                     try (Cursor cursor = getContentResolver().query(Uri.parse(address), null, null, null, null)) {
@@ -42,7 +49,10 @@ public class MainActivity extends Activity {
                         JSONArray rows = new JSONArray(); item.put("rows", rows);
                         int total = cursor.getCount(); item.put("count", total);
                         report.append("Einträge: ").append(total).append('\n');
+                        int nameCol = cursor.getColumnIndex("display_name");
+                        int numberCol = cursor.getColumnIndex("display_number");
                         while (cursor.moveToNext() && rows.length() < 10000) {
+                            if (rows.length() < 5 && nameCol >= 0) report.append(numberCol >= 0 ? cursor.getString(numberCol) : "?").append(" ").append(cursor.getString(nameCol)).append('\n');
                             JSONObject row = new JSONObject();
                             for(int i=0;i<cols.length;i++) {
                                 switch(cursor.getType(i)) {
@@ -62,7 +72,9 @@ public class MainActivity extends Activity {
                 try (FileOutputStream stream = new FileOutputStream(file)) { stream.write(result.toString(2).getBytes(StandardCharsets.UTF_8)); }
                 report.append("\nDiagnosedatei intern gespeichert.");
             } catch(Exception e) { report.append("\nFehler: ").append(e); }
-            String text = report.toString(); Log.i(TAG, text); runOnUiThread(() -> { output.setText(text); start.setEnabled(true); });
+            String text = report.toString(); for (String line : text.split("\\n")) Log.i(TAG, line);
+            Log.i(TAG, "DIAGNOSE_012_COMPLETE");
+            runOnUiThread(() -> { output.setText(text); start.setEnabled(true); if (getIntent().getBooleanExtra("auto_close", false)) finish(); });
         }).start();
     }
 }
