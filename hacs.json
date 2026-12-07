@@ -1,0 +1,6 @@
+{
+  "name": "Fire TV Channel Manager",
+  "homeassistant": "2026.11.0",
+  "zip_release": true,
+  "filename": "firetv_channel_manager.zip"
+}
