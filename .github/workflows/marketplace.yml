@@ -13,10 +13,10 @@ jobs:
       - uses: actions/checkout@v4
       - run: |
           python -m compileall -q custom_components
-          python -c 'import json; assert json.load(open("custom_components/firetv_channel_manager/manifest.json"))["version"] == "0.1.5"'
+          python -c 'import json; assert json.load(open("custom_components/firetv_channel_manager/manifest.json"))["version"] == "0.1.6"'
           cd custom_components/firetv_channel_manager
           zip -r ../../firetv_channel_manager.zip . -x '*/__pycache__/*' '__pycache__/*' '*.apk'
       - run: |
-          gh release create v0.1.5 firetv_channel_manager.zip --target "$GITHUB_SHA" --title "0.1.5 - HD+ Sicherung" --notes "Capture native CSV and preview TV Guide matching. Import not yet supported."
+          gh release create v0.1.6 firetv_channel_manager.zip --target "$GITHUB_SHA" --title "0.1.6 - HD+ Sicherung" --notes "HD-first channel matching and local CSV preview. No import yet."
         env:
           GH_TOKEN: ${{ github.token }}
