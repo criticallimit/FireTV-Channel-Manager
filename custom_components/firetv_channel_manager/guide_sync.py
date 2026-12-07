@@ -16,7 +16,7 @@ def normalized(name):
 def station_key(name):
     name = unicodedata.normalize("NFKC", name).casefold().strip()
     name = re.sub(r"\s+(?:uhd|hd|sd)$", "", name)
-    aliases = {"ard": "daserste"}
+    aliases = {"ard": "daserste", "radiobremenfernsehen": "radiobrementv", "prosiebenmaxx": "pro7maxx"}
     key = normalized(name)
     return aliases.get(key, key)
 
@@ -28,6 +28,7 @@ def build_preview(rows, guide):
         raise HomeAssistantError("Unbekanntes HD+-CSV-Format; keine Änderung.")
     if len({row[1] for row in rows}) != len(rows):
         raise HomeAssistantError("Doppelte Programmplätze; keine Änderung.")
+    regional = {"ndr": "NDR FS NDS HD", "wdr": "WDR HD Duisburg", "mdr": "MDR Thüringen HD", "rbb": "rbb Berlin HD", "br": "BR Fernsehen Süd HD", "swr": "SWR BW HD", "hr": "hr-fernsehen HD"}
     chosen = []
     preview = []
     used = set()
@@ -35,24 +36,32 @@ def build_preview(rows, guide):
         name = channel["name"]
         key = station_key(name)
         matches = [i for i, row in enumerate(rows) if station_key(row[4]) == key]
+        if key in regional:
+            preferred = [i for i, row in enumerate(rows) if normalized(row[4]) == normalized(regional[key])]
+            if preferred:
+                matches = preferred
         if not matches and key in {"wdr", "ndr", "mdr", "rbb", "br", "swr", "hr", "srfernsehen"}:
             candidates = [i for i, row in enumerate(rows) if station_key(row[4]).startswith(key)]
             preview.append(f"{pos}. {name}: Regionalvarianten: " + ", ".join(dict.fromkeys(rows[i][4] for i in candidates))[:600] if candidates else f"{pos}. {name}: nicht gefunden")
             continue
         if not matches:
-            preview.append(f"{pos}. {name}: nicht gefunden")
+            hints = {"radiobrementv": ("bremen",), "euronews": ("euronews",), "pro7maxx": ("maxx",), "weltderwunder": ("wunder",)}.get(key, ())
+            candidates = [row[4] for row in rows if any(h in normalized(row[4]) for h in hints)]
+            preview.append(f"{pos}. {name}: nicht gefunden" + ("; mögliche Alternativen: " + ", ".join(dict.fromkeys(candidates))[:600] if candidates else ""))
             continue
         best_quality = max(quality(rows[i][4]) for i in matches)
         best = [i for i in matches if quality(rows[i][4]) == best_quality]
-        if len(best) != 1 or best[0] in used:
+        best.sort(key=lambda i: int(rows[i][1]))
+        if best[0] in used:
             preview.append(f"{pos}. {name}: mehrdeutig: " + ", ".join(f"{rows[i][4]} ({rows[i][1]}, {rows[i][3]})" for i in best)[:600])
             continue
         idx = best[0]
         used.add(idx)
         chosen.append(idx)
-        preview.append(f"{pos}. {name} -> {rows[idx][4]} (bisher {rows[idx][1]})")
+        note = " [Regionalvorgabe]" if key in regional else " [bisher niedrigster Programmplatz]" if len(best) > 1 else ""
+        preview.append(f"{pos}. {name} -> {rows[idx][4]} (bisher {rows[idx][1]})" + note)
     result = []
-    for pos, idx in enumerate(chosen + [i for i in range(len(rows)) if i not in used], 1):
+    for pos, idx in enumerate(chosen + sorted((i for i in range(len(rows)) if i not in used), key=lambda i: int(rows[i][1])), 1):
         row = rows[idx].copy()
         row[1] = str(pos)
         result.append(row)
