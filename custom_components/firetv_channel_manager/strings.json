@@ -1,0 +1,19 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Fire TV verbinden",
+        "description": "Vorhandenes Android Debug Bridge Gerät auswählen.",
+        "data": {
+          "entity_id": "Fire TV"
+        }
+      }
+    },
+    "error": {
+      "invalid_adb": "Bitte ein Android Debug Bridge Gerät auswählen."
+    },
+    "abort": {
+      "already_configured": "Gerät bereits eingerichtet."
+    }
+  }
+}
