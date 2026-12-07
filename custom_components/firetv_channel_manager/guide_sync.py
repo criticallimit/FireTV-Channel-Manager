@@ -16,7 +16,7 @@ def normalized(name):
 def station_key(name):
     name = unicodedata.normalize("NFKC", name).casefold().strip()
     name = re.sub(r"\s+(?:uhd|hd|sd)$", "", name)
-    aliases = {"superrtl": "toggo", "ard": "daserste"}
+    aliases = {"ard": "daserste"}
     key = normalized(name)
     return aliases.get(key, key)
 
