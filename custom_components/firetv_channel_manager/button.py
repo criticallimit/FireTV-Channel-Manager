@@ -170,7 +170,14 @@ class Manager:
         await self.select("Sender importieren")
         root = ET.fromstring(await self.xml())
         labels = list(dict.fromkeys(v for node in root.iter("node") for v in (node.get("text", ""), node.get("content-desc", "")) if v))
-        self.notify("Nativer Importdialog geöffnet; noch kein Import bestätigt.\nDatei: " + path + "\nMenü:\n" + "\n".join(labels)[:10000])
+        filename = path.rsplit("/", 1)[-1]
+        if filename not in labels:
+            self.notify("Importdatei wird vom Fernseher nicht angezeigt. Kein Import ausgelöst.\nDatei: " + filename + "\nMenü:\n" + "\n".join(labels)[:10000])
+            return
+        await self.select(filename)
+        root = ET.fromstring(await self.xml())
+        labels = list(dict.fromkeys(v for node in root.iter("node") for v in (node.get("text", ""), node.get("content-desc", "")) if v))
+        self.notify("Richtige Importdatei ausgewählt. Weitere Importbestätigung nicht automatisch ausgelöst.\nDatei: " + filename + "\nMenü:\n" + "\n".join(labels)[:10000])
 
     async def status(self):
         data = await self.store.async_load() or {}
