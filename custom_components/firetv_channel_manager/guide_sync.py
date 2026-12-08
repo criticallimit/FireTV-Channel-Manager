@@ -145,7 +145,7 @@ def native_candidate(raw, planned):
         raise HomeAssistantError("Native CSV-Rückprüfung fehlgeschlagen.")
     return candidate
 
-async def prepare(manager, notify=True):
+async def prepare(manager, notify=True, source_path=None):
     if not manager.hass.services.has_service("tv_guide", "get_personal_channels"):
         raise HomeAssistantError("TV Guide ist nicht geladen.")
     payload = await manager.hass.services.async_call("tv_guide", "get_personal_channels", {}, blocking=True, return_response=True)
@@ -169,6 +169,10 @@ async def prepare(manager, notify=True):
                 files.append((name.strip(), uuid))
     if not files:
         raise HomeAssistantError("Noch keine native HD+-Exportdatei gefunden.")
+    if source_path is not None:
+        files = [(name, uuid) for name, uuid in files if "/storage/" + uuid + "/" + name == source_path]
+        if len(files) != 1:
+            raise HomeAssistantError("Frischer nativer Export nicht eindeutig verfügbar.")
     name, uuid = max(files)
     path = "/storage/" + uuid + "/" + name
     quoted = shlex.quote(path)
