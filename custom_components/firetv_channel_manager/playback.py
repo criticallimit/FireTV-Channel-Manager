@@ -358,6 +358,7 @@ class PlaybackReader:
         self.initial_sample = True
         self.saved_loaded = False
         self.saved_record = None
+        self.last_device_clock = None
         self.metrics = {"samples": 0, "full_history": 0, "skipped_busy": 0,
                         "storage_writes": 0, "adb_seconds_total": 0.0}
         manager.playback_metrics = self.metrics
@@ -383,6 +384,9 @@ class PlaybackReader:
                     self.metrics["adb_seconds_total"] = round(self.metrics["adb_seconds_total"] + duration, 3)
                 sections = parse_probe(raw)
                 session, session_status = current_session(sections)
+                clock = sections['media'].splitlines()
+                if clock and clock[0].isdigit():
+                    self.last_device_clock = int(clock[0])
                 if session is not None:
                     self.metrics["full_history"] += 1
 

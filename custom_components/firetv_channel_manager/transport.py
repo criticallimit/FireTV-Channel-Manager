@@ -152,6 +152,19 @@ class DirectADB:
                 raise HomeAssistantError("ADB-Verbindung/Befehl fehlgeschlagen: " +
                                          type(exc).__name__) from exc
 
+    async def event_chunks(self, command):
+        """One separate read-only TCP connection; control device stays untouched."""
+        peer = DirectADB(self.hass, self.host, self.mac)
+        peer.signer = self.signer
+        try:
+            async with asyncio.timeout(12):
+                await peer._connect()
+            async for chunk in peer.device.streaming_shell(
+                    command, transport_timeout_s=600, read_timeout_s=600, decode=False):
+                yield chunk
+        finally:
+            await peer.close()
+
     async def discover(self):
         response = await self.command(
             "echo FCM_ADB_OK; getprop ro.product.manufacturer; getprop ro.product.model; "

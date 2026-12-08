@@ -1,6 +1,7 @@
 """Current broadcast sensors sharing one read-only polling coordinator."""
+import asyncio
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from time import monotonic
 
 from homeassistant.components.sensor import SensorEntity
@@ -14,6 +15,7 @@ from .playback import PlaybackReader, poll_seconds
 from .programme import CurrentProgrammeReader
 from .device_metadata import refresh_device_info
 from .followup import position, confirmed, immediate_report
+from .events import EventMonitor, live_poll_seconds
 
 DOMAIN = "firetv_channel_manager"
 SCAN_INTERVAL = timedelta(seconds=15)
@@ -49,11 +51,25 @@ class PlaybackCoordinator(DataUpdateCoordinator):
         self._metadata_attempt_at = None
         self.reader = PlaybackReader(manager)
         self.programme_reader = CurrentProgrammeReader(hass)
+        self._epg_lock = asyncio.Lock()
+        self._programme_cancel = None
+        self._programme_generation = 0
+        self.monitor = EventMonitor(getattr(manager, 'transport', None), self._event_received,
+                                    self._event_lost, self.reader.metrics)
 
     async def _async_update_data(self):
         try:
             report = await self.reader.read()
-            self.update_interval = timedelta(seconds=poll_seconds(report))
+            status = report.get("status")
+            if status in ("live_tv", "unknown_channel"):
+                self.monitor.start(self._start_stream, self.reader.last_device_clock)
+                verified = self.monitor.confirm(self.reader.tracker.last_event)
+                self.update_interval = timedelta(seconds=live_poll_seconds(verified))
+            else:
+                if status != "busy":
+                    self.monitor.stop()
+                self.update_interval = timedelta(seconds=poll_seconds(report))
+            self.reader.metrics["stream_verified"] = self.monitor.verified
             self._publish_position(report)
             # Sender/slot and TV Guide highlight must not wait for EPG or
             # metadata. Publish only verified observations, never a key press.
@@ -62,7 +78,9 @@ class PlaybackCoordinator(DataUpdateCoordinator):
                 self.data = early
                 self.last_update_success = True
                 self.async_update_listeners()
-            programme = await self.programme_reader.read(report)
+            async with self._epg_lock:
+                programme = await self.programme_reader.read(report)
+            self._schedule_programme(report, programme)
             if not self._metadata_ready and report.get("status") in ("live_tv", "unknown_channel", "not_live_tv", "not_broadcast"):
                 now = monotonic()
                 if self._metadata_attempt_at is None or now - self._metadata_attempt_at >= 600:
@@ -75,9 +93,75 @@ class PlaybackCoordinator(DataUpdateCoordinator):
             return {**report, "programme": programme}
         except (HomeAssistantError, OSError, ValueError) as exc:
             self.update_interval = timedelta(seconds=60)
+            self.monitor.stop()
+            self._cancel_programme()
             self._publish_position({})
             self.programme_reader.clear()
             raise UpdateFailed(str(exc)) from exc
+
+    def _start_stream(self, coroutine):
+        return self.entry.async_create_background_task(
+            self.hass, coroutine, name=f"{DOMAIN}_{self.entry_id}_event_stream")
+
+    @callback
+    def _event_received(self):
+        if self._control_closed:
+            return
+        # Coalesce tuner signals with any already pending control follow-up.
+        if self._control_refresh_cancel is None:
+            self.request_after_control()
+
+    @callback
+    def _event_lost(self):
+        self.reader.metrics["stream_verified"] = False
+        if self._control_closed:
+            return
+        if (getattr(self.manager, "playback_report", {}) or {}).get("status") in ("live_tv", "unknown_channel"):
+            self.update_interval = SCAN_INTERVAL
+            if self._control_refresh_cancel is None:
+                self.request_after_control()
+
+    @callback
+    def _cancel_programme(self):
+        self._programme_generation += 1
+        if self._programme_cancel is not None:
+            self._programme_cancel()
+            self._programme_cancel = None
+
+    @callback
+    def _schedule_programme(self, report, programme):
+        self._cancel_programme()
+        if self._control_closed or report.get("status") != "live_tv" or not programme:
+            return
+        delay = max(1.0, (datetime.fromisoformat(programme["programme_end"]) -
+                          datetime.now(timezone.utc)).total_seconds() + 0.1)
+        generation = self._programme_generation
+        baseline = position(report)
+        @callback
+        def fire(_now):
+            if self._control_closed or generation != self._programme_generation:
+                return
+            self._programme_cancel = None
+            self.entry.async_create_background_task(
+                self.hass, self._programme_boundary(generation, baseline),
+                name=f"{DOMAIN}_{self.entry_id}_programme_boundary")
+        self._programme_cancel = async_call_later(self.hass, delay, fire)
+
+    async def _programme_boundary(self, generation, baseline):
+        # EPG-only path: no ADB call, and no stale title applied to a new station.
+        async with self._epg_lock:
+            report = getattr(self.manager, "playback_report", {})
+            if self._control_closed or generation != self._programme_generation or position(report) != baseline:
+                return
+            programme = await self.programme_reader.read(report)
+            if self._control_closed or generation != self._programme_generation or position(
+                    getattr(self.manager, "playback_report", {})) != baseline:
+                return
+            self.reader.metrics["epg_requests"] = self.programme_reader.requests
+            if self.data is not None and self.last_update_success and position(self.data) == baseline:
+                self.data = {**self.data, "programme": programme}
+                self.async_update_listeners()
+            self._schedule_programme(report, programme)
 
     @callback
     def request_after_control(self, expected_number=None):
@@ -98,6 +182,8 @@ class PlaybackCoordinator(DataUpdateCoordinator):
     def close_control_refresh(self):
         self._control_closed = True
         self.cancel_control_refresh()
+        self._cancel_programme()
+        self.monitor.stop()
 
     @callback
     def _schedule_control_refresh(self, generation, baseline, expected_number, attempt, delay):

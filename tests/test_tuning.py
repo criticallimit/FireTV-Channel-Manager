@@ -1292,3 +1292,43 @@ class FollowupTests(unittest.TestCase):
                       if isinstance(node, ast.AsyncFunctionDef) and node.name == "_async_update_data")
         self.assertLess(source.index("self.async_update_listeners()", source.index("async def _async_update_data")),
                         source.index("await self.programme_reader.read(report)"))
+
+
+class PassiveEventTests(unittest.IsolatedAsyncioTestCase):
+    async def test_only_new_observed_event_enables_slow_poll(self):
+        import asyncio
+        from fcm_test.events import EventMonitor, live_poll_seconds, EVENT_COMMAND
+        fixture = NativeTunerEventTests()
+        old = fixture.native("1796759125.860", "VOX HD", 91)
+        new = fixture.native("1796759220.807", "kabel eins HD", 92)
+        events = []
+        lost = []
+        release = asyncio.Event()
+        async def chunks(command):
+            self.assertEqual(command, EVENT_COMMAND)
+            yield (old + "\n").encode()
+            data = (new + "\n" + new + "\n").encode()
+            yield data[:30]
+            yield data[30:]
+            await release.wait()
+        monitor = EventMonitor(types.SimpleNamespace(event_chunks=chunks),
+                               lambda: events.append(1), lambda: lost.append(1), {})
+        monitor.start(asyncio.create_task, 1796759126)
+        await asyncio.sleep(0)
+        self.assertEqual(events, [1])
+        self.assertFalse(monitor.confirm(1796759125.860))
+        self.assertEqual(live_poll_seconds(monitor.verified), 15)
+        self.assertTrue(monitor.confirm(1796759220.807))
+        self.assertEqual(live_poll_seconds(monitor.verified), 120)
+        release.set()
+        await monitor.task
+        self.assertEqual(lost, [1])
+        self.assertFalse(monitor.verified)
+
+    def test_fragment_buffer_is_bounded(self):
+        from fcm_test.events import EventLines
+        reader = EventLines()
+        self.assertEqual(reader.feed(b"first"), [])
+        self.assertEqual(reader.feed(b" line\r\nnext\n"), ["first line", "next"])
+        reader.feed(b"x" * 40000)
+        self.assertEqual(reader.buffer, b"")
