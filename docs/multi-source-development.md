@@ -42,3 +42,13 @@ provider resource IDs. Only eight HD+ rows were visible in the capture.
 These are display values, not verified unique tuning identifiers. Do not
 assume the list contains all channels or that the provider tabs expose
 native export/import. Read-only parser added; no favorite mutations.
+
+### Prime Video native station editor
+
+Real capture: All select (0 of 136), Sort by number, Advanced options hint.
+Seven complete visible station rows had empty number fields; eighth was
+clipped. ZDF HD also exists in the DVB group. Use provider context for
+display inventory, but do not assume provider/name pairs are unique tuning
+IDs. Bulk selection count in this editor is not favorite membership.
+Inspect advanced options using the same menu key as the proven HD+ export
+before considering support for streaming import/export.

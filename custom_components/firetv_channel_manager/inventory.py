@@ -169,3 +169,41 @@ def parse_favorites_editor(xml):
             "favorite_total": int(total_match.group(1)) if total_match else None,
             "can_reorder_visible": bool(nodes(root, "change_order_button")),
             "rows": rows, "scope": "visible_editor_only", "complete_inventory": False}
+
+
+def parse_provider_editor(xml):
+    """Read numbered and unnumbered station rows; never invent tuning numbers."""
+    root = menu_root(xml)
+    prefix = "com.amazon.tv.livetv:id/"
+    def nodes(parent, resource):
+        return [n for n in parent.iter("node") if n.get("resource-id") == prefix + resource]
+    def field(parent, resource):
+        matches = nodes(parent, resource)
+        return matches[0].get("text", "").strip() if len(matches) == 1 else ""
+    if not nodes(root, "layout_channel_management_station_list_editor_root"):
+        raise HomeAssistantError("Sendergruppenverwaltung nicht erkannt.")
+    provider = field(root, "station_list_editor_station_group_name")
+    if not provider:
+        raise HomeAssistantError("Sendergruppe nicht eindeutig.")
+    heading = field(root, "select_all_row_title")
+    counts = re.fullmatch(r"Alle auswählen \((\d+) von (\d+)\)", heading)
+    rows = []
+    skipped = 0
+    for row in nodes(root, "layout_channel_management_station_row_root"):
+        name = field(row, "station_row_title")
+        if not name:
+            skipped += 1
+            continue
+        description = row.get("text", "")
+        rows.append({"display_number": field(row, "station_row_number") or None,
+                     "display_title": name,
+                     "provider": field(row, "station_row_provider_name_title") or provider,
+                     "selected_for_edit": True if "Kontrollkästchen ausgewählt" in description else
+                     False if "Kontrollkästchen nicht ausgewählt" in description else None,
+                     "tuning_id": None})
+    return {"provider": provider, "displayed_count": int(counts.group(2)) if counts else None,
+            "selected_for_edit_count": int(counts.group(1)) if counts else None,
+            "sorting": field(root, "select_all_row_sorting_method") or None,
+            "advanced_options_visible": bool(nodes(root, "advanced_option_hint")),
+            "rows": rows, "clipped_rows": skipped,
+            "scope": "visible_provider_editor_only", "complete_inventory": False}

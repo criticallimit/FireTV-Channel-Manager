@@ -385,3 +385,31 @@ class ChannelOverviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(result["rows"][1]["display_number"])
         self.assertFalse(result["rows"][1]["favorite"])
         self.assertFalse(result["complete_inventory"])
+
+
+    def test_streaming_editor_has_no_numeric_tuning_identifier(self):
+        from fcm_test.inventory import parse_provider_editor
+        p = "com.amazon.tv.livetv:id/"
+        def n(text, ident):
+            return f'<node resource-id="{p}{ident}" text="{text}"/>'
+        parts = [
+            n("", "layout_channel_management_station_list_editor_root"),
+            n("Prime Video", "station_list_editor_station_group_name"),
+            n("Alle auswählen (0 von 136)", "select_all_row_title"),
+            n("Sortierung: Nummer", "select_all_row_sorting_method"),
+            n("Erweiterte Optionen", "advanced_option_hint"),
+            f'<node resource-id="{p}layout_channel_management_station_row_root" text="ZDF HD, Kontrollkästchen nicht ausgewählt">',
+            n("", "station_row_number"), n("ZDF HD", "station_row_title"), "</node>",
+            n("NOW 80s, Kontrollkästchen nicht ausgewählt", "layout_channel_management_station_row_root"),
+        ]
+        result = parse_provider_editor("<hierarchy>" + "".join(parts) + "</hierarchy>")
+        self.assertEqual(result["displayed_count"], 136)
+        self.assertEqual(result["selected_for_edit_count"], 0)
+        self.assertTrue(result["advanced_options_visible"])
+        self.assertEqual(result["rows"][0]["provider"], "Prime Video")
+        self.assertEqual(result["rows"][0]["display_title"], "ZDF HD")
+        self.assertIsNone(result["rows"][0]["display_number"])
+        self.assertIsNone(result["rows"][0]["tuning_id"])
+        self.assertFalse(result["rows"][0]["selected_for_edit"])
+        self.assertEqual(result["clipped_rows"], 1)
+        self.assertFalse(result["complete_inventory"])
