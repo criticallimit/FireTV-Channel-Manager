@@ -1,8 +1,7 @@
 name: Channel tuning tests
 on:
   push:
-    branches:
-      - feature/verified-channel-tuning
+    branches: [main]
   pull_request:
     paths:
       - 'custom_components/firetv_channel_manager/**'
@@ -14,4 +13,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python -m compileall -q custom_components
+      - run: python -m pip install 'adb-shell[async]==0.4.4' voluptuous
       - run: python -m unittest discover -s tests -p test_tuning.py -v
+      - run: python -m unittest discover -s tests -p test_standalone.py -v

@@ -10,6 +10,12 @@ from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.storage import Store
 from .guide_sync import prepare, stage, export_paths, read_verified, compare_exports, diagnose_saved
 from .controls import REMOTE_KEYS, press_remote_key
+from .transport import DirectADB
+from .broadcast_plan import save_broadcast_preview, plan_broadcast_restore
+from .broadcast_experimental import run_experimental
+from .inventory import (read_broadcast_overview, require_verified_sync_groups,
+                        verify_broadcast_export, configured_broadcast_groups, backup_broadcast_groups,
+                        broadcast_diagnostic)
 import hashlib
 import base64
 
@@ -45,16 +51,20 @@ def import_completed(labels, filename, count):
 class Manager:
     def __init__(self, hass, entry):
         self.hass = hass
-        self.entity = entry.data["entity_id"]
+        self.entity = entry.data.get("entity_id")
+        self.host = entry.data.get("host")
+        self.transport = DirectADB(hass, self.host, entry.data.get("mac")) if self.host else None
         self.store = Store(hass, 1, DOMAIN + "." + entry.entry_id)
         self.lock = asyncio.Lock()
         self.notification_id = DOMAIN + "_" + entry.entry_id
         self.cancel = False
 
     def notify(self, message):
-        persistent_notification.async_create(self.hass, message, title="Fire TV Channel Manager", notification_id=self.notification_id)
+        persistent_notification.async_create(self.hass, message, title="Smart TV Manager for Amazon Fire TV", notification_id=self.notification_id)
 
     async def command(self, command):
+        if self.transport is not None:
+            return await self.transport.command(command)
         try:
             result = await asyncio.wait_for(self.hass.services.async_call("androidtv", "adb_command", {"entity_id": self.entity, "command": command}, blocking=True, return_response=True), timeout=45)
         except TimeoutError as exc:
@@ -73,6 +83,8 @@ class Manager:
                 return "off" if match.group(1) in ("Asleep", "Dozing") else "on"
         except Exception:
             pass
+        if getattr(self, "transport", None) is not None:
+            return "unknown"
         state = self.hass.states.get(self.entity)
         if state is not None:
             if state.state in ("off", "standby"):
@@ -94,6 +106,10 @@ class Manager:
         if expected not in ("on", "off"):
             raise ValueError("Invalid power state")
         if await self.power_state() == expected:
+            return
+        if expected == "on" and getattr(self, "transport", None) is not None:
+            await self.transport.wake()
+            await self.wait_power("on", timeout=40)
             return
         if expected == "on":
             try:
@@ -120,23 +136,24 @@ class Manager:
         try:
             if woke:
                 self.notify("Fernseher wird automatisch eingeschaltet.")
-                try:
-                    await self.hass.services.async_call("media_player", "turn_on", {"entity_id": self.entity}, blocking=True)
-                except Exception:
-                    await self.command("input keyevent 224")
-                try:
-                    await self.wait_power("on", timeout=20)
-                except HomeAssistantError:
-                    if self.cancel:
-                        raise
-                    await self.command("input keyevent 224")
-                    await self.wait_power("on")
+                if getattr(self, "transport", None) is not None:
+                    await self.set_power("on")
+                else:
+                    try:
+                        await self.hass.services.async_call("media_player", "turn_on", {"entity_id": self.entity}, blocking=True)
+                    except Exception:
+                        await self.command("input keyevent 224")
+                    try:
+                        await self.wait_power("on", timeout=20)
+                    except HomeAssistantError:
+                        if self.cancel:
+                            raise
+                        await self.command("input keyevent 224")
+                        await self.wait_power("on")
                 await asyncio.sleep(3)
             await operation()
             complete = True
         finally:
-            # Import selection requires manual confirmation. Do not shut down
-            # while that dialog is open, but restore on an error.
             if woke and (restore or not complete):
                 try:
                     if await self.power_state() != "off":
@@ -309,7 +326,9 @@ class Manager:
         data = await self.store.async_load() or {}
         original = data.get("native_original") or {}
         staged = data.get("staged") or {}
-        self.notify("Original: " + original.get("name", "nicht vorhanden") + "\nSoll-Datei: " + staged.get("path", "nicht vorhanden") + "\n\n" + csv_text + "\n\n" + self.trace_text(data.get("import_trace")))
+        broadcast = broadcast_diagnostic(data)
+        legacy = "Original: " + original.get("name", "nicht vorhanden") + "\nSoll-Datei: " + staged.get("path", "nicht vorhanden") + "\n\n" + csv_text + "\n\n" + self.trace_text(data.get("import_trace"))
+        self.notify((broadcast + "\n\n" if broadcast else "") + legacy)
 
     async def open_import(self):
         data = await self.store.async_load() or {}
@@ -371,14 +390,41 @@ class Manager:
         self.notify(f"Frischer TV-Export: {fresh_path}\nSoll: {report['expected_count']} Sender; Ist: {report['actual_count']} Sender.\nDVB-Bestand identisch: {report['same_inventory']}; eindeutige Programmplätze: {report['unique_slots']}.\nAbweichende Plätze: {len(diffs)}.\n" + ("\n".join(diffs[:60]) if diffs else ("Reihenfolge verifiziert." if report["verified"] else "Bestand nicht verifiziert.")) + ("\nWeitere Abweichungen lokal gespeichert." if len(diffs)>60 else ""))
         return report
 
-    async def export_current(self):
-        before = await export_paths(self)
+    async def open_broadcast_group(self, group):
+        """Open only a freshly confirmed, configured native broadcast group."""
+        overview = await read_broadcast_overview(self)
+        matches = [g for g in configured_broadcast_groups(overview)
+                   if g["label"] == group["label"] and g["channel_count"] == group["channel_count"]]
+        if len(matches) != 1:
+            raise HomeAssistantError("Broadcast-Senderliste hat sich geändert.")
+        await self.select(group["label"])
+        for _ in range(5):
+            root = ET.fromstring(await self.xml())
+            names = [n.get("text") for n in root.iter("node")
+                     if n.get("resource-id") == "com.amazon.tv.livetv:id/station_list_editor_station_group_name"]
+            counts = [COUNT.fullmatch(n.get("text", "")) for n in root.iter("node")]
+            totals = {int(m.group(1)) for m in counts if m}
+            if names == [group["label"]] and totals == {group["channel_count"]}:
+                return
+            await asyncio.sleep(1)
+        raise HomeAssistantError("Native Broadcast-Senderliste nicht eindeutig erkannt.")
+
+    async def export_current(self, group=None):
+        generic = group is not None and group["label"] != "HD+"
+        before = await export_paths(self, all_broadcast=generic)
         self.notify("Aktuelle Senderliste wird exportiert. Fernseher bitte nicht bedienen.")
-        await self.open_hdplus()
+        if generic:
+            await self.open_broadcast_group(group)
+        else:
+            await self.open_hdplus()
         root = ET.fromstring(await self.xml())
         labels = {n.get("text", "") for n in root.iter("node")}
         if "Sender exportieren" not in labels:
             await self.key(82)
+        if generic:
+            root = ET.fromstring(await self.xml())
+            if not any(n.get("text") == "Sender exportieren" for n in root.iter("node")):
+                raise HomeAssistantError("Kein nativer Senderexport für " + group["label"] + " sichtbar.")
         await self.select("Sender exportieren")
         # Only confirm the known export dialog; never confirm an unknown screen.
         root = ET.fromstring(await self.xml())
@@ -391,7 +437,7 @@ class Manager:
         for _ in range(20):
             if self.cancel:
                 raise HomeAssistantError("Prüfung abgebrochen.")
-            fresh = await export_paths(self) - before
+            fresh = await export_paths(self, all_broadcast=generic) - before
             if len(fresh) > 1:
                 raise HomeAssistantError("Mehrere neue Exporte; Prüfung nicht eindeutig.")
             if fresh:
@@ -405,8 +451,63 @@ class Manager:
     async def synchronize(self, original=False):
         if await self.power_state() != "on":
             raise HomeAssistantError("Fernseher zuerst einschalten (Wake-on-LAN bleibt separat).")
-        self.notify("1/4 – Aktuelle Senderliste sichern und vorbereiten.")
+        self.notify("1/4 – Broadcast-Senderbestand prüfen und sichern.")
+        overview = await read_broadcast_overview(self)
+        active = configured_broadcast_groups(overview)
+        # Invalidate old tuning maps before a different or incomplete broadcast workflow.
+        if len(active) != 1 or active[0]["label"] != "HD+":
+            data = await self.store.async_load() or {}
+            data["broadcast_experimental_active"] = True
+            data.pop("broadcast_tuning", None)
+            await self.store.async_save(data)
+        if len(active) == 1 and active[0]["label"] != "HD+":
+            group = active[0]
+            data = await self.store.async_load() or {}
+            saved = data.get("broadcast_original") if original else None
+            if original and not saved:
+                raise HomeAssistantError("Broadcast-Originalsicherung fehlt.")
+            archive = await backup_broadcast_groups(self, overview)
+            if not archive["complete"]:
+                raise HomeAssistantError("Broadcast-Sicherung unvollständig. Keine Sender verändert.")
+            guide = None
+            if not original:
+                preview = await save_broadcast_preview(self, archive)
+                guide = [{"id": e["guide_id"], "name": e["name"]} for e in preview["entries"]]
+            self.notify("Experimenteller Broadcast-Import – Originalsicherung vorhanden.")
+            report = await run_experimental(self, group, archive, original=saved, guide=guide)
+            self.notify(f"Experimentelle Broadcast-Senderliste geprüft: {report['count']} Sender." +
+                        (" Import verifiziert." if report["changed"] else " Keine Änderung erforderlich."))
+            return
+        if len(active) != 1 or active[0]["native_export"] != "verified_hdplus":
+            if original:
+                data = await self.store.async_load() or {}
+                saved = data.get("broadcast_original")
+                if not saved:
+                    raise HomeAssistantError("Vollständige Broadcast-Originalsicherung fehlt. Keine Sender verändert.")
+                archive = await backup_broadcast_groups(self, overview)
+                if not archive["complete"]:
+                    raise HomeAssistantError("Aktueller Broadcast-Export unvollständig. Keine Sender verändert.")
+                report = plan_broadcast_restore(saved, archive)
+                data = await self.store.async_load() or {}
+                data["broadcast_restore_preview"] = report
+                await self.store.async_save(data)
+                if not report["same_inventory"]:
+                    raise HomeAssistantError("Broadcast-Senderbestand hat sich geändert. Wiederherstellung gestoppt.")
+                raise HomeAssistantError(f"Original und aktueller Broadcast-Bestand geprüft: {report['current_count']} Sender. "
+                                         "Nativer Import noch nicht verifiziert. Keine Sender verändert.")
+            archive = await backup_broadcast_groups(self, overview)
+            count = sum(e["verified_count"] or 0 for e in archive["groups"])
+            message = f"Broadcast-Sicherung: {count} von {archive['expected_count']} Sendern geprüft."
+            if archive["complete"]:
+                preview = await save_broadcast_preview(self, archive)
+                message += f" TV Guide: {preview['matched']} von {preview['requested']} zugeordnet."
+                if preview["duplicate_slots"]:
+                    message += f" {len(preview['duplicate_slots'])} gruppenübergreifend doppelte Programmplätze."
+            raise HomeAssistantError(message +
+                                     " Import für diese Empfangsarten noch nicht verifiziert. Keine Sender verändert.")
+        group = require_verified_sync_groups(overview)
         fresh_path, current = await self.export_current()
+        verify_broadcast_export(group, current)
         if original:
             data = await self.store.async_load() or {}
             saved = data.get("native_original") or {}
@@ -424,6 +525,10 @@ class Manager:
         report = await self.verify_order()
         if not report["verified"]:
             raise HomeAssistantError(f"Import nicht verifiziert: {len(report['differences'])} abweichende Plätze. Diagnose anzeigen.")
+        data = await self.store.async_load() or {}
+        data.pop("broadcast_experimental_active", None)
+        data.pop("broadcast_tuning", None)
+        await self.store.async_save(data)
         self.notify(f"4/4 – {'Original wiederhergestellt' if original else 'TV Guide synchronisiert'}. {report['actual_count']} Sender; keine abweichenden Programmplätze.")
 
 
@@ -438,7 +543,7 @@ class ManagerButton(ButtonEntity):
         self.manager, self.kind = manager, kind
         self._attr_unique_id = f"{entry.entry_id}_{kind}"
         self._attr_name = {"backup": "HD+ Senderliste sichern", "cancel": "Sicherung abbrechen", "status": "Sicherungsstatus anzeigen", "guide": "TV Guide abgleichen und Original-CSV sichern", "transfer": "TV Guide synchronisieren", "original": "Originalsenderliste wiederherstellen", "import": "Nativen Senderimport öffnen", "verify": "TV-Senderreihenfolge überprüfen", "diagnose_csv": "Diagnose anzeigen"}[kind]
-        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Fire TV Channel Manager", manufacturer="Fire TV", model="HD+ Senderverwaltung")
+        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Smart TV Manager for Amazon Fire TV", manufacturer="Fire TV", model="Fire TV Smart TV")
     async def async_press(self):
         m = self.manager
         if self.kind == "cancel":
@@ -450,7 +555,12 @@ class ManagerButton(ButtonEntity):
             try:
                 if self.kind in ("transfer", "original"):
                     m.cancel = False
-                    await asyncio.wait_for(m.synchronize(original=self.kind == "original"), timeout=900)
+                    try:
+                        await asyncio.wait_for(m.synchronize(original=self.kind == "original"), timeout=900)
+                    finally:
+                        refresh = getattr(m, "programme_refresh", None)
+                        if refresh is not None:
+                            await refresh()
                 elif self.kind == "diagnose_csv":
                     await m.diagnosis()
             except Exception as exc:
@@ -467,7 +577,7 @@ class RemoteButton(ButtonEntity):
         self.manager, self.kind = manager, kind
         _, self._attr_name, self._attr_icon = REMOTE_KEYS[kind]
         self._attr_unique_id = f"{entry.entry_id}_remote_{kind}"
-        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Fire TV Channel Manager", manufacturer="Fire TV", model="HD+ Senderverwaltung")
+        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Smart TV Manager for Amazon Fire TV", manufacturer="Fire TV", model="Fire TV Smart TV")
 
     async def async_press(self):
         await press_remote_key(self.manager, self.kind)

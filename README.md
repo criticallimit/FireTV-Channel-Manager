@@ -5,14 +5,14 @@ An independent Home Assistant integration for televisions with **Fire TV built i
 ## Features
 
 - Local TV control: power, volume, mute, Live TV and programme selection.
-- Built-in Android Debug Bridge (ADB) and Wake-on-LAN in the standalone beta.
+- Integrated Android Debug Bridge (ADB) and Wake-on-LAN.
 - Backup and restore of native broadcast channel lists.
 - Optional synchronization and direct channel selection with [TV Guide](https://github.com/criticallimit/HA-TV-Guide).
 
 ## Installation and quick setup
 
 1. In HACS, add [this repository](https://github.com/criticallimit/FireTV-Channel-Manager) as a custom repository of type **Integration**, if it is not already listed.
-2. Download the integration. Select the latest prerelease (0.2.0 beta series) for standalone IP setup. Restart Home Assistant.
+2. Download the latest release (1.0.1 or later). Restart Home Assistant.
 3. On your television, enable ADB debugging in Developer Options. Keep the TV on during setup.
 4. In Home Assistant, go to **Settings → Devices & services → Add integration** and search for **Smart TV Manager for Amazon Fire TV** (older versions: Fire TV Channel Manager).
 5. Enter the TV's local IPv4 address and approve the ADB authorization request on the TV if prompted.
@@ -34,6 +34,6 @@ The original list can be restored using **Originalsenderliste wiederherstellen**
 
 ## Compatibility and status
 
-HD+ satellite export/import has been verified on a Xiaomi Fire TV television. Cable and terrestrial support is experimental and depends on compatible native export/import formats. Simultaneous multi-source import is not enabled; combined sorting is a local preview. Standalone ADB and Wake-on-LAN have automated tests but still require real-device validation. The stable 0.1.25 release uses the older separate ADB setup.
+HD+ satellite export/import has been verified on a Xiaomi Fire TV television. Cable and terrestrial support is experimental and depends on compatible native export/import formats. Simultaneous multi-source import is not enabled; combined sorting is a local preview. Standalone ADB and Wake-on-LAN have automated tests but real-device compatibility is not yet fully verified. Version 1.0.1 is the first regular release under the new name.
 
 This is an unofficial community project, not affiliated with or endorsed by Amazon. Fire TV and Amazon are trademarks of their respective owners.

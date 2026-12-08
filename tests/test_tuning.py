@@ -213,3 +213,381 @@ class CatalogueFastPathTests(unittest.IsolatedAsyncioTestCase):
         manager.hass.services.async_call.assert_not_awaited()
         manager.command.assert_awaited_once()
         self.assertIn("KEYCODE_2", manager.command.await_args.args[0])
+
+
+class BroadcastOverviewTests(unittest.IsolatedAsyncioTestCase):
+    def overview(self, cable="Zum Hinzufügen auswählen", terrestrial="Zum Hinzufügen auswählen", boundary=True):
+        prefix = "com.amazon.tv.livetv:id/"
+        def n(text, ident):
+            return f'<node package="com.amazon.tv.livetv" resource-id="{prefix}{ident}" text="{text}" focusable="false"/>'
+        parts = [
+            n("Live-TV-Quellen", "channel_management_screen_title"),
+            n("Meine Listen", "pinned_list_header_text"),
+            n("Lieblingssender", "orderable_row_title"),
+            n("50 Sender", "orderable_row_subtitle"),
+            n("Broadcast-Sender", "channel_management_station_group_category_title"),
+            n("HD+", "orderable_row_title"),
+            n("1049 Sender", "orderable_row_subtitle"),
+            n("Terrestrische Sender", "orderable_row_title"),
+            n(terrestrial, "orderable_row_subtitle"),
+            n("Kabelsender", "orderable_row_title"),
+            n(cable, "orderable_row_subtitle"),
+        ]
+        if boundary:
+            parts.extend([n("Streaming-Sender", "channel_management_station_group_category_title"),
+                          n("Prime Video", "orderable_row_title"),
+                          n("136 Sender", "orderable_row_subtitle")])
+        return "<hierarchy>" + "".join(parts) + "</hierarchy>"
+
+    def test_real_xiaomi_broadcast_scope(self):
+        from fcm_test.inventory import parse_channel_overview
+        result = parse_channel_overview(self.overview(), 1523)
+        self.assertEqual(result["broadcast_count"], 1049)
+        self.assertEqual(result["global_displayed_total"], 1523)
+        self.assertEqual(len(result["groups"]), 3)
+        self.assertEqual(result["groups"][1]["state"], "not_configured")
+        self.assertFalse(result["complete_inventory"])
+
+    def test_multiple_configured_groups_and_unverified_exports(self):
+        from fcm_test.inventory import parse_channel_overview
+        result = parse_channel_overview(self.overview("350 Sender", "124 Sender"))
+        self.assertEqual(result["broadcast_count"], 1523)
+        self.assertEqual([g["state"] for g in result["groups"]], ["configured"] * 3)
+        self.assertEqual([g["native_export"] for g in result["groups"]],
+                         ["verified_hdplus", "unverified", "unverified"])
+
+    def test_clipped_or_unknown_group_counts_are_not_complete(self):
+        from fcm_test.inventory import parse_channel_overview
+        for xml in (self.overview(boundary=False), self.overview(cable="")):
+            result = parse_channel_overview(xml)
+            self.assertIsNone(result["broadcast_count"])
+            self.assertFalse(result["group_overview_complete"])
+
+    def test_reject_other_screen(self):
+        from fcm_test.inventory import parse_channel_overview
+        with self.assertRaises(RuntimeError):
+            parse_channel_overview('<hierarchy><node text="Live-TV"/></hierarchy>')
+
+    async def test_navigation_does_not_open_scan_or_provider(self):
+        import asyncio
+        from unittest.mock import AsyncMock, patch
+        from fcm_test.inventory import inspect_channel_overview
+        manager = types.SimpleNamespace(lock=asyncio.Lock(), cancel=False,
+            power_state=AsyncMock(return_value="on"), dismiss_screensaver=AsyncMock(),
+            command=AsyncMock(), select=AsyncMock(),
+            xml=AsyncMock(side_effect=['<hierarchy/>', self.overview()]))
+        with patch("fcm_test.inventory.asyncio.sleep", new_callable=AsyncMock):
+            result = await inspect_channel_overview(manager)
+        self.assertEqual(result["broadcast_count"], 1049)
+        self.assertEqual([call.args[0] for call in manager.select.await_args_list],
+                         ["Live-TV", "Sender hinzufügen und verwalten"])
+
+
+    def test_preflight_stops_partial_sync_before_native_writes(self):
+        from fcm_test.inventory import parse_channel_overview, require_verified_sync_groups
+        result = parse_channel_overview(self.overview())
+        self.assertEqual(require_verified_sync_groups(result)["channel_count"], 1049)
+        for xml in (self.overview(cable="350 Sender"), self.overview(boundary=False)):
+            with self.assertRaises(RuntimeError):
+                require_verified_sync_groups(parse_channel_overview(xml))
+
+    def test_export_count_and_native_format_verified(self):
+        from fcm_test.inventory import verify_broadcast_export
+        group = {"label": "HD+", "channel_count": 2}
+        raw = b",1,,a,ZDF HD,DAS1,1\n,2,,b,Das Erste HD,DAS1,1\n"
+        self.assertEqual(verify_broadcast_export(group, raw), 2)
+        for invalid in (raw.splitlines()[0], raw.replace(b",2,,", b",1,,"),
+                        raw.replace(b",DAS1,1", b"")):
+            with self.assertRaises(RuntimeError):
+                verify_broadcast_export(group, invalid)
+
+
+    async def test_native_archives_preserve_original_bytes_and_partial_attempts(self):
+        from fcm_test.inventory import backup_broadcast_groups, parse_channel_overview
+        from unittest.mock import AsyncMock
+        overview = parse_channel_overview(self.overview("2 Sender"))
+        overview["groups"][0]["channel_count"] = 1
+        overview["broadcast_count"] = 3
+        satellite = b",1,,a,ZDF HD,DAS1,1\n"
+        cable = b",1,,a,ZDF HD,CAB,1\n,2,,b,Das Erste HD,CAB,1\n"
+        data = {"native_original": {"legacy": True}}
+        async def save(value):
+            data.update(value)
+        manager = types.SimpleNamespace(cancel=False,
+            export_current=AsyncMock(side_effect=[("/storage/test/s.csv", satellite),
+                                                  ("/storage/test/c.csv", cable)]),
+            store=types.SimpleNamespace(async_load=AsyncMock(side_effect=lambda: dict(data)),
+                                        async_save=AsyncMock(side_effect=save)))
+        result = await backup_broadcast_groups(manager, overview)
+        self.assertTrue(result["complete"])
+        self.assertEqual(len(result["groups"]), 2)
+        self.assertEqual(base64.b64decode(result["groups"][1]["base64"]), cable)
+        self.assertFalse(result["groups"][1]["import_verified"])
+        self.assertTrue(data["native_original"]["legacy"])
+        original = data["broadcast_original"]
+        manager.export_current = AsyncMock(side_effect=[("/storage/test/s2.csv", satellite),
+                                                        ("/storage/test/c2.csv", b"unknown format")])
+        result = await backup_broadcast_groups(manager, overview)
+        self.assertFalse(result["complete"])
+        self.assertIsNone(result["groups"][1]["verified_count"])
+        self.assertEqual(base64.b64decode(result["groups"][1]["base64"]), b"unknown format")
+        self.assertEqual(data["broadcast_original"], original)
+        self.assertEqual(data["broadcast_latest"], original)
+
+
+    def test_common_catalog_preserves_duplicates_and_refuses_ambiguous_matches(self):
+        from fcm_test.broadcast_plan import plan_broadcast
+        def group(label, raw, count):
+            return {"label": label, "base64": base64.b64encode(raw).decode(),
+                    "sha256": hashlib.sha256(raw).hexdigest(), "expected_count": count}
+        archive = {"complete": True, "expected_count": 4, "groups": [
+            group("HD+", b",1,,a,ZDF HD,DAS1,1\n,2,,b,RTL HD,DAS1,1\n", 2),
+            group("Kabelsender", b",1,,a,ZDF HD,CAB,1\n,3,,c,VOX HD,CAB,1\n", 2)]}
+        guide = [{"id": x.lower(), "name": x} for x in ("ZDF", "RTL", "VOX", "Unknown")]
+        result = plan_broadcast(archive, guide)
+        self.assertEqual(result["count"], 4)
+        self.assertEqual(result["duplicate_slots"], [1])
+        self.assertEqual(result["matched"], 2)
+        self.assertEqual([r["status"] for r in result["entries"]],
+                         ["ambiguous", "matched", "matched", "missing"])
+        self.assertEqual(result["entries"][2]["station"]["group"], "Kabelsender")
+        self.assertFalse(result["import_ready"])
+        archive["groups"][1]["sha256"] = "bad"
+        with self.assertRaises(RuntimeError):
+            plan_broadcast(archive, guide)
+
+
+    def test_documented_terrestrial_txt_format(self):
+        from fcm_test.inventory import parse_broadcast_export
+        from fcm_test.broadcast_plan import plan_broadcast
+        raw = ("40;n-tv HD;8468-16385-16900\r\n"
+               "44;NITRO HD;8468-16385-16901\r\n").encode()
+        group = {"label": "Terrestrische Sender", "channel_count": 2}
+        format_id, records = parse_broadcast_export(group, raw)
+        self.assertEqual(format_id, "native_txt3")
+        self.assertEqual(records[0], {"number": 40, "native_id": "8468-16385-16900", "name": "n-tv HD"})
+        archive = {"complete": True, "expected_count": 2, "groups": [
+            {"label": group["label"], "base64": base64.b64encode(raw).decode(),
+             "sha256": hashlib.sha256(raw).hexdigest(), "expected_count": 2, "format": format_id}]}
+        report = plan_broadcast(archive, [{"id": "ntv", "name": "n-tv"}])
+        self.assertEqual(report["matched"], 1)
+        self.assertFalse(report["import_ready"])
+        for invalid in (raw.replace(b"44;", b"40;"), raw.replace(b"8468-16385-16900", b"unknown")):
+            with self.assertRaises(RuntimeError):
+                parse_broadcast_export(group, invalid)
+        with self.assertRaises(RuntimeError):
+            parse_broadcast_export({"label": "HD+", "channel_count": 2}, raw)
+
+    async def test_native_export_discovery_includes_txt(self):
+        from unittest.mock import AsyncMock
+        from fcm_test.guide_sync import export_paths
+        volume = "public:8,1 mounted FBEB-1A16"
+        listing = "HD+_channel_order_20261208100000.csv\nTerrestrischeSender_channel_order_20231215194240.txt\nfoo.zip\nLIST_OK"
+        manager = types.SimpleNamespace(command=AsyncMock(side_effect=[volume, listing]))
+        paths = await export_paths(manager, all_broadcast=True)
+        self.assertEqual(len(paths), 2)
+        self.assertTrue(any(p.endswith(".txt") for p in paths))
+        manager.command = AsyncMock(side_effect=[volume, listing])
+        self.assertEqual(len(await export_paths(manager)), 1)
+
+
+    def test_restore_plan_checks_all_native_fields_and_group_membership(self):
+        from fcm_test.broadcast_plan import plan_broadcast_restore
+        def group(label, raw, count):
+            return {"label": label, "base64": base64.b64encode(raw).decode(),
+                    "sha256": hashlib.sha256(raw).hexdigest(),
+                    "expected_count": count, "import_verified": label == "HD+"}
+        sat = b",1,,a,ZDF HD,DAS1,1\n"
+        dvbt = b"40;n-tv HD;8468-16385-16900\r\n"
+        original = {"complete": True, "expected_count": 2, "groups": [
+            group("HD+", sat, 1), group("Terrestrische Sender", dvbt, 1)]}
+        current = {"complete": True, "expected_count": 2, "groups": [
+            group("HD+", sat.replace(b",1,,", b",2,,"), 1),
+            group("Terrestrische Sender", dvbt.replace(b"40;", b"4;"), 1)]}
+        report = plan_broadcast_restore(original, current)
+        self.assertTrue(report["same_inventory"])
+        self.assertFalse(report["import_ready"])
+        self.assertEqual(report["current_count"], 2)
+        current["groups"][0] = group("HD+", sat.replace(b"DAS1,1", b"DAS1,0"), 1)
+        self.assertFalse(plan_broadcast_restore(original, current)["same_inventory"])
+        current["groups"][0] = group("HD+", sat, 1)
+        current["groups"][1] = group("Kabelsender", dvbt, 1)
+        self.assertFalse(plan_broadcast_restore(original, current)["same_inventory"])
+
+
+    def test_broadcast_diagnostic_does_not_hide_partial_latest_attempt(self):
+        from fcm_test.inventory import broadcast_diagnostic
+        data = {"broadcast_original": {"complete": True},
+                "broadcast_latest_attempt": {"complete": False, "expected_count": 3,
+                    "groups": [{"label": "HD+", "expected_count": 2, "verified_count": 2,
+                                "format": "native_csv7", "import_verified": True},
+                               {"label": "Kabelsender", "expected_count": 1, "verified_count": None,
+                                "error": "Kein nativer Senderexport sichtbar."}]}}
+        report = broadcast_diagnostic(data)
+        self.assertIn("Vollständige Sicherung: Nein", report)
+        self.assertIn("Originalsicherung vorhanden: Ja", report)
+        self.assertIn("Geprüfte Sender: 2 / 3", report)
+        self.assertIn("Kabelsender: ungeprüft / 1", report)
+        self.assertIn("Kein nativer Senderexport sichtbar.", report)
+        self.assertEqual(broadcast_diagnostic({}), "")
+
+
+    def test_experimental_native_txt_candidate_preserves_bytes_and_inventory(self):
+        from fcm_test.broadcast_experimental import candidate_for, compare_native
+        group = {"label": "Terrestrische Sender", "channel_count": 3}
+        raw = b"\xef\xbb\xbf40;n-tv HD;8468-16385-16900\r\n44;NITRO HD;8468-16385-16901\r\n50;ZDF HD;8468-16385-16902\r\n"
+        result, matched = candidate_for(group, raw, [{"name": "ZDF"}, {"name": "n-tv"}])
+        self.assertEqual(matched, 2)
+        self.assertEqual(result, b"\xef\xbb\xbf1;ZDF HD;8468-16385-16902\r\n2;n-tv HD;8468-16385-16900\r\n40;NITRO HD;8468-16385-16901\r\n")
+        self.assertTrue(compare_native(group, raw, result, True))
+        self.assertFalse(compare_native(group, raw, result))
+        self.assertTrue(compare_native(group, result, result))
+        self.assertFalse(compare_native(group, result, result.replace(b"NITRO HD", b"OTHER HD"), True))
+        from fcm_test.tuning import verified_rows
+        with self.assertRaises(RuntimeError):
+            verified_rows({"broadcast_experimental_active": True})
+
+
+    async def test_experimental_tuning_uses_only_checked_snapshot(self):
+        from fcm_test.broadcast_experimental import save_tuning_snapshot
+        from fcm_test.tuning import resolve_channel, verified_rows
+        from unittest.mock import AsyncMock
+        raw = b"40;n-tv HD;8468-16385-16900\r\n44;ZDF HD;8468-16385-16901\r\n"
+        data = {"broadcast_experimental_active": True}
+        async def save(value):
+            data.update(value)
+        manager = types.SimpleNamespace(store=types.SimpleNamespace(
+            async_load=AsyncMock(side_effect=lambda: dict(data)), async_save=AsyncMock(side_effect=save)))
+        await save_tuning_snapshot(manager, {"label": "Terrestrische Sender", "channel_count": 2},
+                                   raw, "/storage/test/list.txt")
+        self.assertEqual(resolve_channel(data, {"name": "ZDF"}), (44, "ZDF HD"))
+        self.assertEqual(resolve_channel(data, {"name": "n-tv"}), (40, "n-tv HD"))
+        data["broadcast_tuning"]["sha256"] = "bad"
+        with self.assertRaises(RuntimeError):
+            verified_rows(data)
+        data.pop("broadcast_tuning")
+        with self.assertRaises(RuntimeError):
+            verified_rows(data)
+
+
+    def test_global_plan_keeps_native_group_files_and_all_stations(self):
+        from fcm_test.broadcast_plan import plan_broadcast, plan_native_targets
+        def group(label, raw, count):
+            return {"label": label, "base64": base64.b64encode(raw).decode(),
+                    "sha256": hashlib.sha256(raw).hexdigest(), "expected_count": count}
+        archive = {"complete": True, "expected_count": 4, "groups": [
+            group("HD+", b",1,,a,ZDF HD,DAS1,1\n,2,,b,RTL HD,DAS1,1\n", 2),
+            group("Terrestrische Sender", b"1;VOX HD;8468-16385-16900\r\n2;NITRO HD;8468-16385-16901\r\n", 2)]}
+        guide = [{"id": x.lower(), "name": x} for x in ("VOX", "ZDF")]
+        preview = plan_broadcast(archive, guide)
+        result = plan_native_targets(archive, preview)
+        self.assertEqual(result["count"], 4)
+        self.assertEqual(result["matched"], 2)
+        self.assertEqual(result["numbering_model"], "hypothetical_global")
+        self.assertFalse(result["import_ready"])
+        files = {f["group"]: base64.b64decode(f["candidate_base64"]) for f in result["groups"]}
+        self.assertEqual(files["HD+"], b",2,,a,ZDF HD,DAS1,1\n,3,,b,RTL HD,DAS1,1\n")
+        self.assertEqual(files["Terrestrische Sender"], b"1;VOX HD;8468-16385-16900\r\n4;NITRO HD;8468-16385-16901\r\n")
+
+
+class ProgrammeNumberTests(unittest.IsolatedAsyncioTestCase):
+    async def test_numeric_box_defaults_to_one_and_uses_verified_slots(self):
+        import asyncio
+        from unittest.mock import AsyncMock, patch
+        # Minimal HA entity stubs for the custom platform lifecycle.
+        components = types.ModuleType("homeassistant.components")
+        number_module = types.ModuleType("homeassistant.components.number")
+        helpers = types.ModuleType("homeassistant.helpers")
+        entity_module = types.ModuleType("homeassistant.helpers.entity")
+        class Entity:
+            async def async_added_to_hass(self):
+                pass
+            async def async_will_remove_from_hass(self):
+                pass
+            def async_write_ha_state(self):
+                pass
+        number_module.NumberEntity = Entity
+        number_module.NumberMode = types.SimpleNamespace(BOX='box')
+        entity_module.DeviceInfo = dict
+        modules = {"homeassistant.components": components,
+                   "homeassistant.components.number": number_module,
+                   "homeassistant.helpers": helpers,
+                   "homeassistant.helpers.entity": entity_module}
+        with patch.dict(sys.modules, modules):
+            from fcm_test.number import ProgrammeNumber
+            raw = b",1,,a,Das Erste HD,DAS1,1\n,6,,b,ZDF HD,DAS1,1\n,1049,,c,Other,DAS1,1\n"
+            digest = hashlib.sha256(raw).hexdigest()
+            data = {"staged": {"sha256": digest}, "last_verification": {
+                "verified": True, "sha256": digest, "expected_sha256": digest,
+                "actual_base64": base64.b64encode(raw).decode()}}
+            manager = types.SimpleNamespace(lock=asyncio.Lock(), cancel=False,
+                store=types.SimpleNamespace(async_load=AsyncMock(return_value=data)),
+                command=AsyncMock(return_value="SENT"))
+            entity = ProgrammeNumber(types.SimpleNamespace(entry_id="test"), manager)
+            await entity.refresh(write=False)
+            self.assertEqual(entity._attr_native_value, 1)
+            self.assertEqual(entity._attr_mode, "box")
+            self.assertEqual(entity._attr_native_step, 1)
+            self.assertEqual(entity._attr_native_min_value, 1)
+            self.assertEqual(entity._attr_native_max_value, 1049)
+            self.assertTrue(entity._attr_available)
+            manager.command.assert_not_awaited()
+            await entity.async_added_to_hass()
+            self.assertEqual(manager.programme_refresh, entity.refresh)
+            await entity.async_set_native_value(6.0)
+            self.assertEqual(entity._attr_native_value, 6)
+            manager.command.assert_awaited_once()
+            for invalid in (7, 6.5, 0, float("nan"), True):
+                with self.assertRaises(RuntimeError):
+                    await entity.async_set_native_value(invalid)
+            manager.command.assert_awaited_once()
+            manager.store.async_load.return_value = {}
+            await entity.refresh()
+            self.assertFalse(entity._attr_available)
+            self.assertEqual(entity._attr_native_value, 1)
+            manager.command.assert_awaited_once()
+            await entity.async_will_remove_from_hass()
+            self.assertIsNone(manager.programme_refresh)
+
+
+class DirectTransportTests(unittest.IsolatedAsyncioTestCase):
+    def test_exact_interface_mac_and_magic_packet(self):
+        from fcm_test.transport import interface_mac, magic_packet, validated_host
+        data = ("2: eth0 inet 192.168.178.85/24 scope global eth0\n"
+                "3: wlan0 inet 192.168.178.86/24 scope global wlan0\n"
+                "2: eth0: <UP> mtu 1500 link/ether 02:11:22:33:44:55 brd ff:ff:ff:ff:ff:ff\n"
+                "3: wlan0: <UP> mtu 1500 link/ether 04:11:22:33:44:66 brd ff:ff:ff:ff:ff:ff")
+        self.assertEqual(interface_mac("192.168.178.85", data), "02:11:22:33:44:55")
+        self.assertIsNone(interface_mac("192.168.178.99", data))
+        self.assertEqual(magic_packet("02:11:22:33:44:55"),
+                         b"\xff"*6 + bytes.fromhex("021122334455")*16)
+        self.assertEqual(validated_host(" 192.168.178.85 "), "192.168.178.85")
+        for value in ("127.0.0.1", "224.1.1.1", "0.0.0.0", "bad"):
+            with self.assertRaises(ValueError):
+                validated_host(value)
+
+    async def test_command_does_not_repeat_failed_mutation(self):
+        from unittest.mock import AsyncMock
+        from fcm_test.transport import DirectADB
+        transport = DirectADB(types.SimpleNamespace(), "192.168.178.85")
+        device = types.SimpleNamespace(available=True, shell=AsyncMock(side_effect=OSError()),
+                                       close=AsyncMock())
+        transport.device = device
+        with self.assertRaises(RuntimeError):
+            await transport.command("input keyevent 23")
+        device.shell.assert_awaited_once()
+        device.close.assert_awaited_once()
+        self.assertIsNone(transport.device)
+
+    async def test_discovery_uses_exact_mac(self):
+        from unittest.mock import AsyncMock
+        from fcm_test.transport import DirectADB
+        hass = types.SimpleNamespace(async_add_executor_job=AsyncMock())
+        transport = DirectADB(hass, "192.168.178.85")
+        transport.command = AsyncMock(return_value="FCM_ADB_OK\nXiaomi\nL75MB-FPEU\nFCM_NETWORK\n"
+            "2: eth0 inet 192.168.178.85/24 scope global eth0\n"
+            "2: eth0: <UP> mtu 1500 link/ether 02:11:22:33:44:55 brd ff:ff:ff:ff:ff:ff\n")
+        result = await transport.discover()
+        self.assertEqual(result["mac"], "02:11:22:33:44:55")
+        self.assertEqual(result["model"], "L75MB-FPEU")
+        hass.async_add_executor_job.assert_not_awaited()

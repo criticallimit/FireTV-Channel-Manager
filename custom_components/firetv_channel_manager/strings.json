@@ -3,17 +3,27 @@
     "step": {
       "user": {
         "title": "Fire TV verbinden",
-        "description": "Vorhandenes Android Debug Bridge Gerät auswählen.",
+        "description": "IP-Adresse eingeben. ADB-Debugging muss am Fernseher aktiviert sein. Die erstmalige Verbindungsanfrage bitte am Fernseher bestätigen.",
         "data": {
-          "entity_id": "Fire TV"
+          "host": "IP-Adresse"
+        }
+      },
+      "reconfigure": {
+        "title": "Direkte ADB-Verbindung einrichten",
+        "description": "Bestehende Senderdaten bleiben erhalten. Bei einer aktiven separaten ADB-Verbindung diese zunächst deaktivieren.",
+        "data": {
+          "host": "IP-Adresse"
         }
       }
     },
     "error": {
-      "invalid_adb": "Bitte ein Android Debug Bridge Gerät auswählen."
+      "invalid_ip": "Bitte eine gültige IPv4-Adresse eingeben.",
+      "cannot_connect": "ADB-Verbindung fehlgeschlagen. IP-Adresse, ADB-Debugging und Autorisierung am TV prüfen.",
+      "different_device": "Die IP-Adresse gehört möglicherweise zu einem anderen Fernseher. Bestehende Sicherungen werden nicht übertragen."
     },
     "abort": {
-      "already_configured": "Gerät bereits eingerichtet."
+      "already_configured": "Gerät bereits eingerichtet.",
+      "reconfigure_successful": "Verbindung aktualisiert."
     }
   }
 }

@@ -1,17 +1,71 @@
 import voluptuous as vol
 from homeassistant import config_entries
-from homeassistant.helpers import selector, entity_registry
+from homeassistant.helpers import entity_registry
+from homeassistant.exceptions import HomeAssistantError
+from .transport import DirectADB, validated_host
+
+
 class ConfigFlow(config_entries.ConfigFlow, domain="firetv_channel_manager"):
     VERSION = 1
-    async def async_step_user(self, user_input=None):
+
+    def _entry_host(self, entry):
+        host = entry.data.get("host")
+        if not host and entry.data.get("entity_id"):
+            registered = entity_registry.async_get(self.hass).async_get(entry.data["entity_id"])
+            if registered and registered.config_entry_id:
+                old = self.hass.config_entries.async_get_entry(registered.config_entry_id)
+                if old:
+                    host = old.data.get("host")
+        return host or ""
+
+    async def _setup_ip(self, user_input, entry=None):
         errors = {}
         if user_input is not None:
-            entity = user_input["entity_id"]
-            reg = entity_registry.async_get(self.hass).async_get(entity)
-            if reg is None or reg.platform != "androidtv":
-                errors["base"] = "invalid_adb"
+            try:
+                host = validated_host(user_input["host"])
+            except ValueError:
+                errors["host"] = "invalid_ip"
             else:
-                await self.async_set_unique_id(reg.id)
-                self._abort_if_unique_id_configured()
-                return self.async_create_entry(title="Fire TV Channel Manager", data=user_input)
-        return self.async_show_form(step_id="user", data_schema=vol.Schema({vol.Required("entity_id"): selector.EntitySelector(selector.EntitySelectorConfig(domain="media_player", integration="androidtv"))}), errors=errors)
+                others = [e for e in self._async_current_entries()
+                          if entry is None or e.entry_id != entry.entry_id]
+                if any(self._entry_host(e) == host for e in others):
+                    return self.async_abort(reason="already_configured")
+                transport = DirectADB(self.hass, host)
+                try:
+                    info = await transport.discover()
+                except HomeAssistantError:
+                    errors["base"] = "cannot_connect"
+                finally:
+                    await transport.close()
+                if not errors:
+                    mac = info.get("mac")
+                    if mac and any(e.data.get("mac") == mac for e in others):
+                        return self.async_abort(reason="already_configured")
+                    if entry is not None:
+                        old_mac = entry.data.get("mac")
+                        old_host = self._entry_host(entry)
+                        if old_mac and mac and mac != old_mac:
+                            errors["base"] = "different_device"
+                        elif old_host and host != old_host and not (old_mac and mac == old_mac):
+                            errors["base"] = "different_device"
+                        else:
+                            if old_mac and not mac:
+                                info["mac"] = old_mac
+                            return self.async_update_reload_and_abort(entry, data=info)
+                    else:
+                        await self.async_set_unique_id("mac:" + mac if mac else "ip:" + host)
+                        self._abort_if_unique_id_configured()
+                        return self.async_create_entry(title="Smart TV Manager for Amazon Fire TV", data=info)
+        default = (user_input or {}).get("host", "")
+        if entry is not None and not default:
+            default = self._entry_host(entry)
+        return self.async_show_form(
+            step_id="reconfigure" if entry else "user",
+            data_schema=vol.Schema({vol.Required("host", default=default): str}),
+            errors=errors)
+
+    async def async_step_user(self, user_input=None):
+        return await self._setup_ip(user_input)
+
+    async def async_step_reconfigure(self, user_input=None):
+        return await self._setup_ip(user_input, self._get_reconfigure_entry())
