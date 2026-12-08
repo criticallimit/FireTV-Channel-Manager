@@ -293,3 +293,65 @@ def compare_exports(expected, actual):
     same_inventory = Counter(r[3] for r in wanted) == Counter(r[3] for r in observed)
     unique_slots = len(w) == len(wanted) and len(a) == len(observed)
     return {"expected_count": len(wanted), "actual_count": len(observed), "same_inventory": same_inventory, "unique_slots": unique_slots, "differences": diffs, "verified": same_inventory and unique_slots and not diffs}
+
+
+def diagnose_csv(original, target, actual):
+    """Compare complete native records without assigning undocumented column meanings."""
+    def parse(raw):
+        text = raw.decode("utf-8-sig")
+        dialect = csv.Sniffer().sniff(text[:8192], delimiters=",;\t")
+        rows = list(csv.reader(io.StringIO(text, newline=""), dialect))
+        if not rows or any(len(row) != 7 or not row[1].isdigit() or not row[3] for row in rows):
+            raise HomeAssistantError("Unbekanntes CSV-Format.")
+        return rows
+    sources = {"original": parse(original), "target": parse(target), "actual": parse(actual)}
+    def compare(a, b):
+        left, right = sources[a], sources[b]
+        by_left, by_right = {}, {}
+        for rows, dest in ((left, by_left), (right, by_right)):
+            for row in rows:
+                dest.setdefault(row[3], []).append(row)
+        keys = sorted(set(by_left) & set(by_right))
+        unique = [key for key in keys if len(by_left[key]) == len(by_right[key]) == 1]
+        changes = [0] * 7
+        details = []
+        for key in unique:
+            x, y = by_left[key][0], by_right[key][0]
+            changed = [i+1 for i in range(7) if x[i] != y[i]]
+            for i in changed:
+                changes[i-1] += 1
+            if changed:
+                details.append({"id": key, "before": x, "after": y, "columns": changed})
+        return {"counts": [len(left),len(right)], "inventory_equal": Counter(r[3] for r in left) == Counter(r[3] for r in right), "unique_ids": len(unique), "ambiguous_ids": len(keys)-len(unique), "column_changes": changes, "same_records": Counter(map(tuple,left)) == Counter(map(tuple,right)), "same_number_order": [r[3] for r in sorted(left,key=lambda r:int(r[1]))] == [r[3] for r in sorted(right,key=lambda r:int(r[1]))], "same_file_order": [r[3] for r in left] == [r[3] for r in right], "details": details}
+    return {a+"_"+b:compare(a,b) for a,b in (("original","target"),("original","actual"),("target","actual"))}
+
+async def diagnose_saved(manager):
+    data = await manager.store.async_load() or {}
+    original = data.get("native_original") or {}
+    verification = data.get("last_verification") or {}
+    staged = data.get("staged") or {}
+    if not original.get("base64") or not verification.get("actual_base64") or not staged.get("sha256"):
+        raise HomeAssistantError("Original, Importdatei oder gespeicherter TV-Export fehlt.")
+    # Prefer the exact verified target snapshot. Older releases saved only the hash.
+    expected64 = verification.get("expected_base64")
+    if not expected64:
+        candidates = [(data.get("guide_preview") or {}).get("candidate_base64"), original.get("base64")]
+        expected64 = next((v for v in candidates if v and hashlib.sha256(base64.b64decode(v)).hexdigest() == staged["sha256"]), None)
+        if not expected64:
+            raise HomeAssistantError("Exakte Soll-Datei nicht lokal vorhanden; zuerst aktuellen Soll-Ist-Vergleich erstellen.")
+    raw = [base64.b64decode(x, validate=True) for x in (original["base64"], expected64, verification["actual_base64"])]
+    expected_hash = verification.get("expected_sha256") or staged["sha256"]
+    for value, digest in zip(raw, (original["sha256"], expected_hash, verification["sha256"])):
+        if hashlib.sha256(value).hexdigest() != digest:
+            raise HomeAssistantError("Gespeicherte CSV-Prüfsumme falsch.")
+    report = diagnose_csv(*raw)
+    data["csv_diagnosis"] = report
+    await manager.store.async_save(data)
+    lines = ["CSV-Diagnose (gespeicherte Dateien, kein TV-Zugriff)", "TV-Export: " + verification.get("path", "?")]
+    for key, title in (("original_target","Original → Soll"),("original_actual","Original → Ist"),("target_actual","Soll → Ist")):
+        v = report[key]
+        lines.append(f"{title}: {v['counts']}; DVB-Bestand gleich: {v['inventory_equal']}; eindeutige DVB-Zuordnungen: {v['unique_ids']}; mehrdeutig: {v['ambiguous_ids']}; identische Datensätze: {v['same_records']}; gleiche Nummernreihenfolge: {v['same_number_order']}; gleiche Dateizeilenreihenfolge: {v['same_file_order']}; Änderungen Spalten 1–7: {v['column_changes']}")
+    if report["original_actual"]["same_records"] and not report["target_actual"]["same_records"]:
+        lines.append("Ist entspricht exakt dem Original, nicht der Soll-Datei. Importwirkung nicht nachgewiesen.")
+    lines.append("Alle Detailabweichungen lokal gespeichert.")
+    manager.notify("\n".join(lines))
