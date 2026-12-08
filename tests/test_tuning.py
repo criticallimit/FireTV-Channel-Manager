@@ -16,7 +16,7 @@ ha_exc.HomeAssistantError = RuntimeError
 sys.modules["homeassistant"] = ha
 sys.modules["homeassistant.exceptions"] = ha_exc
 
-from fcm_test.tuning import resolve_channel, numeric_command, parse_tuner_log
+from fcm_test.tuning import resolve_channel, numeric_command, parse_tuner_log, resolve_guide_id
 
 
 class TuningTests(unittest.TestCase):
@@ -71,3 +71,30 @@ class TuningTests(unittest.TestCase):
         data["import_trace"]["captured"] = "2026-12-08T11:00:00+00:00"
         with self.assertRaises(RuntimeError):
             resolve_channel(data, {"name": "ZDF"})
+
+    def test_main_and_personal_channel_ids(self):
+        payload = {"country": "de", "countries": ["at", "de"],
+                   "order": ["de:ard"],
+                   "channels": [{"id": "de:ard", "name": "Das Erste"},
+                                {"id": "de:zdf", "name": "ZDF"},
+                                {"id": "at:zdf", "name": "Other ZDF"}]}
+        for channel_id in ("zdf", "de:zdf"):
+            channel = resolve_guide_id(payload, channel_id)
+            self.assertEqual(channel["id"], "de:zdf")
+            self.assertEqual(resolve_channel(self.data(), channel), (2, "ZDF HD"))
+        self.assertEqual(resolve_guide_id(payload, "at:zdf")["name"], "Other ZDF")
+
+    def test_raw_xmltv_and_missing_country(self):
+        payload = {"channels": [{"id": "zdf", "name": "ZDF"}], "order": []}
+        self.assertEqual(resolve_guide_id(payload, "zdf")["name"], "ZDF")
+        payload = {"countries": ["de"], "channels": [{"id": "de:zdf", "name": "ZDF"}]}
+        self.assertEqual(resolve_guide_id(payload, "zdf")["id"], "de:zdf")
+        payload["countries"].append("at")
+        with self.assertRaises(RuntimeError):
+            resolve_guide_id(payload, "zdf")
+
+    def test_unknown_and_duplicate_catalogue_ids(self):
+        payload = {"country": "de", "channels": [{"id": "de:zdf", "name": "ZDF"}] * 2}
+        for channel_id in ("zdf", "de:zdf", "unknown", "at:zdf"):
+            with self.assertRaises(RuntimeError):
+                resolve_guide_id(payload, channel_id)

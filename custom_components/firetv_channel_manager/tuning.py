@@ -11,6 +11,28 @@ from homeassistant.exceptions import HomeAssistantError
 from .guide_sync import build_preview, normalized
 
 
+def resolve_guide_id(payload, channel_id):
+    """Main channels use raw IDs; personal channels use country-prefixed IDs."""
+    channels = [item for item in payload.get("channels", [])
+                if isinstance(item, dict) and isinstance(item.get("id"), str)]
+    # For older/raw XMLTV catalogues the exact ID is already canonical.
+    matches = [item for item in channels if item["id"] == channel_id]
+    if not matches and ":" not in channel_id:
+        country = payload.get("country")
+        if not country:
+            countries = payload.get("countries", [])
+            if len(countries) == 1:
+                country = countries[0]
+        if isinstance(country, str) and country:
+            canonical = country + ":" + channel_id
+            matches = [item for item in channels if item["id"] == canonical]
+    # The catalogue contains all supported channels; personal order is not
+    # a restriction for tuning main channels. Never guess across countries.
+    if len(matches) != 1 or not isinstance(matches[0].get("name"), str) or not matches[0]["name"].strip():
+        raise HomeAssistantError("Sender nicht eindeutig im TV-Guide-Senderkatalog.")
+    return matches[0]
+
+
 def resolve_channel(data, guide_channel):
     verification = data.get("last_verification") or {}
     staged = data.get("staged") or {}
@@ -55,10 +77,8 @@ async def tune_channel(manager, channel_id):
         payload = await manager.hass.services.async_call(
             "tv_guide", "get_personal_channels", {}, blocking=True, return_response=True
         )
-        matches = [c for c in payload.get("channels", []) if isinstance(c, dict) and c.get("id") == channel_id and channel_id in payload.get("order", [])]
-        if len(matches) != 1 or not isinstance(matches[0].get("name"), str):
-            raise HomeAssistantError("Sender nicht eindeutig in persönlicher TV-Guide-Liste.")
-        number, name = resolve_channel(data, matches[0])
+        guide_channel = resolve_guide_id(payload, channel_id)
+        number, name = resolve_channel(data, guide_channel)
         if await manager.power_state() != "on":
             raise HomeAssistantError("Fernseher zuerst einschalten.")
         activity = await manager.command("dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity'")
