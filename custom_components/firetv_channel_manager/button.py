@@ -83,6 +83,27 @@ class Manager:
             await asyncio.sleep(2)
         raise HomeAssistantError("TV-Betriebszustand nicht bestätigt: " + expected)
 
+    async def set_power(self, expected):
+        if expected not in ("on", "off"):
+            raise ValueError("Invalid power state")
+        if await self.power_state() == expected:
+            return
+        if expected == "on":
+            try:
+                await self.hass.services.async_call("media_player", "turn_on", {"entity_id": self.entity}, blocking=True)
+            except Exception:
+                await self.command("input keyevent 224")
+            try:
+                await self.wait_power("on", timeout=20)
+            except HomeAssistantError:
+                if self.cancel:
+                    raise
+                await self.command("input keyevent 224")
+                await self.wait_power("on")
+        else:
+            await self.command("input keyevent 223")
+            await self.wait_power("off", timeout=30, cancellable=False)
+
     async def with_power(self, operation, restore=True):
         initial = await self.power_state()
         if initial == "unknown":
@@ -301,7 +322,7 @@ class Manager:
         self.notify(message)
 
 async def async_setup_entry(hass, entry, async_add_entities):
-    manager = Manager(hass, entry)
+    manager = hass.data[DOMAIN][entry.entry_id]
     async_add_entities([ManagerButton(entry, manager, kind) for kind in ("cancel", "status", "guide", "transfer", "original", "import", "verify")])
 
 class ManagerButton(ButtonEntity):
