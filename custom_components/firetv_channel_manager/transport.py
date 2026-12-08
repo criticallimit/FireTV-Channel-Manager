@@ -4,6 +4,7 @@ import ipaddress
 import re
 import socket
 from pathlib import Path
+from time import monotonic
 from homeassistant.exceptions import HomeAssistantError
 
 ADB_PORT = 5555
@@ -108,6 +109,7 @@ class DirectADB:
         self.lock = asyncio.Lock()
         self.bridge_secret = None
         self.event_source = None
+        self.bridge_retry_after = 0
 
     async def _connect(self):
         if self.device is not None and self.device.available:
@@ -156,7 +158,7 @@ class DirectADB:
 
     async def event_chunks(self, command):
         """Prefer the authenticated TV app; fall back before announcing a new stream."""
-        if self.bridge_secret:
+        if self.bridge_secret and monotonic() >= self.bridge_retry_after:
             from .bridge import bridge_chunks
             announced = False
             try:

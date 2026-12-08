@@ -1445,3 +1445,49 @@ class AutoBridgeTests(unittest.IsolatedAsyncioTestCase):
             await configure_bridge(manager, install=True)
         transport.install_bridge.assert_not_awaited()
         manager.bridge_store.async_save.assert_awaited_once_with({"secret": "a"*64, "disabled": False})
+
+
+class BridgeEvidenceTests(unittest.TestCase):
+    def test_handshake_alone_never_disables_polling(self):
+        from fcm_test.events import EventMonitor
+        monitor = EventMonitor(types.SimpleNamespace(event_source="bridge"), lambda: None, lambda: None, {})
+        monitor.ready = True
+        self.assertEqual(monitor.polling_seconds({"status": "live_tv"}, 15), 15)
+        self.assertEqual(monitor.polling_seconds({"status": "off"}, 60), 60)
+
+    def test_event_only_requires_both_power_and_source_directions_and_two_tunes(self):
+        from fcm_test.events import EventMonitor
+        monitor = EventMonitor(types.SimpleNamespace(event_source="bridge"), lambda: None, lambda: None, {})
+        monitor.ready = True
+        evidence = monitor.evidence
+        evidence.sample({"status": "live_tv"}, 100, 100)
+        for t in (101, 102):
+            evidence.tuner.append(t)
+            evidence.sample({"status": "live_tv"}, t, t)
+        self.assertFalse(evidence.proven)
+        for status, event, t in (("off", "power", 103), ("live_tv", "power", 104),
+                                 ("not_live_tv", "source", 105), ("live_tv", "source", 106)):
+            evidence.lifecycle[event] = t
+            evidence.sample({"status": status}, None, t)
+        self.assertTrue(evidence.proven)
+        self.assertIsNone(monitor.polling_seconds({"status": "live_tv"}, 15))
+        self.assertIsNone(monitor.polling_seconds({"status": "off"}, 60))
+        monitor.ready = False
+        self.assertEqual(monitor.polling_seconds({"status": "off"}, 60), 60)
+        monitor.ready = True
+        monitor.transport.event_source = "adb"
+        self.assertEqual(monitor.polling_seconds({"status": "live_tv"}, 15), 15)
+
+    def test_missing_event_detected_after_grace_and_late_packet_accepted(self):
+        from fcm_test.events import EventEvidence
+        e = EventEvidence()
+        e.sample({"status": "live_tv"}, 100, 100)
+        e.sample({"status": "live_tv"}, 101, 101)
+        self.assertEqual(e.misses, 0)
+        e.tuner.append(101)
+        e.sample({"status": "live_tv"}, 101, 105)
+        self.assertEqual(e.misses, 0)
+        e.sample({"status": "live_tv"}, 106, 106)
+        e.sample({"status": "live_tv"}, 106, 110)
+        self.assertEqual(e.misses, 1)
+        self.assertFalse(e.proven)

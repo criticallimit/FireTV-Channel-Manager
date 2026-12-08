@@ -15,7 +15,7 @@ from .playback import PlaybackReader, poll_seconds
 from .programme import CurrentProgrammeReader
 from .device_metadata import refresh_device_info
 from .followup import position, confirmed, immediate_report
-from .events import EventMonitor, live_poll_seconds
+from .events import EventMonitor
 
 DOMAIN = "firetv_channel_manager"
 SCAN_INTERVAL = timedelta(seconds=15)
@@ -73,10 +73,15 @@ class PlaybackCoordinator(DataUpdateCoordinator):
                 # apps, so that waking/returning to Live TV can trigger it.
                 self.monitor.start(self._start_stream, self.reader.last_device_clock)
             if status in ("live_tv", "unknown_channel"):
-                verified = self.monitor.confirm(self.reader.tracker.last_event)
-                self.update_interval = timedelta(seconds=live_poll_seconds(verified))
-            else:
-                self.update_interval = timedelta(seconds=poll_seconds(report))
+                self.monitor.confirm(self.reader.tracker.last_event)
+            self.monitor.observe_snapshot(report, self.reader.tracker.last_event, self.reader.last_device_clock)
+            seconds = self.monitor.polling_seconds(report, poll_seconds(report))
+            self.update_interval = timedelta(seconds=seconds) if seconds is not None else None
+            self.reader.metrics["event_only"] = seconds is None
+            if self.monitor.evidence.misses >= 2 and getattr(self.manager.transport, "event_source", None) == "bridge":
+                # A live socket without reliable tuner events is not a usable bridge.
+                self.manager.transport.bridge_retry_after = monotonic() + 3600
+                self.restart_event_stream()
             self.reader.metrics["stream_ready"] = self.monitor.ready
             self.reader.metrics["stream_verified"] = self.monitor.verified
             self._publish_position(report)
@@ -151,10 +156,13 @@ class PlaybackCoordinator(DataUpdateCoordinator):
         self.reader.metrics["stream_ready"] = False
         if self._control_closed:
             return
-        if (getattr(self.manager, "playback_report", {}) or {}).get("status") in ("live_tv", "unknown_channel"):
-            self.update_interval = SCAN_INTERVAL
-            if self._control_refresh_cancel is None:
-                self.request_after_control(reconcile=True)
+        self.reader.metrics["event_only"] = False
+        report = getattr(self.manager, "playback_report", {}) or {}
+        self.update_interval = timedelta(seconds=poll_seconds(report))
+        # When polling was disabled, a fresh refresh is essential to re-arm it,
+        # even if the last known state was standby or another app.
+        if report.get("status") != "unavailable" and self._control_refresh_cancel is None:
+            self.request_after_control(reconcile=True)
 
     @callback
     def _cancel_programme(self):
@@ -206,7 +214,7 @@ class PlaybackCoordinator(DataUpdateCoordinator):
             return
         self.cancel_control_refresh()
         baseline = position(self.manager.playback_report if hasattr(self.manager, "playback_report") else {})
-        self._schedule_control_refresh(self._control_generation, baseline, expected_number, 0, 1.0, reconcile)
+        self._schedule_control_refresh(self._control_generation, baseline, expected_number, 0, 0.3, reconcile)
 
     @callback
     def cancel_control_refresh(self):

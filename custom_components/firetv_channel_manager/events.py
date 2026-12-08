@@ -2,6 +2,7 @@
 import asyncio
 import re
 from time import monotonic
+from collections import deque
 from .playback import NATIVE_EVENT
 
 # The Android event tags are triggers, not authoritative power/source states.
@@ -40,6 +41,94 @@ class EventLines:
                 for line in lines if len(line) <= 32768]
 
 
+def mode(report):
+    status = (report or {}).get("status")
+    if status in ("live_tv", "unknown_channel"):
+        return "live"
+    if status in ("not_live_tv", "not_broadcast"):
+        return "other"
+    if status == "off":
+        return "off"
+    return None
+
+
+class EventEvidence:
+    """Corroborate the actual bridge against independent playback snapshots."""
+    REQUIRED = {"sleep", "wake", "leave_live", "enter_live"}
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.tuner = deque(maxlen=32)
+        self.lifecycle = {}
+        self.confirmed_tuner = set()
+        self.confirmed_lifecycle = set()
+        self.misses = 0
+        self.last_miss = None
+        self.baseline_stamp = None
+        self.previous_mode = None
+        self.pending_miss = None
+
+    def note(self, line, stamp):
+        match = LIFECYCLE_EVENT.fullmatch(line)
+        if match:
+            kind = "power" if match[2].startswith("power_") else "source"
+            self.lifecycle[kind] = stamp
+        else:
+            self.tuner.append(stamp)
+
+    def sample(self, report, stamp, device_clock):
+        current = mode(report)
+        if current is None or device_clock is None:
+            return
+        before = self.previous_mode
+        self.previous_mode = current
+        # First snapshot after connection is a baseline, not a proof.
+        if before is None:
+            self.baseline_stamp = stamp
+            return
+        if before != current:
+            if current == "off":
+                kind, capability = "power", "sleep"
+            elif before == "off":
+                kind, capability = "power", "wake"
+            elif current == "live":
+                kind, capability = "source", "enter_live"
+            else:
+                kind, capability = "source", "leave_live"
+            event = self.lifecycle.pop(kind, None)
+            if event is not None and -1 <= device_clock - event <= 12:
+                self.confirmed_lifecycle.add(capability)
+            else:
+                # A transition without corroboration invalidates previous proof.
+                self.confirmed_lifecycle.discard(capability)
+        if current == "live" and stamp is not None:
+            if stamp in self.tuner and stamp != self.baseline_stamp:
+                self.confirmed_tuner.add(stamp)
+                self.pending_miss = None
+            elif (self.baseline_stamp is not None and stamp > self.baseline_stamp
+                  and stamp not in self.confirmed_tuner):
+                # Allow a late packet to arrive before declaring a lost event.
+                self.pending_miss = (stamp, device_clock)
+            self.baseline_stamp = stamp
+        if self.pending_miss is not None:
+            missing, seen_at = self.pending_miss
+            if missing in self.tuner:
+                self.confirmed_tuner.add(missing)
+                self.pending_miss = None
+            elif device_clock - seen_at >= 3 and missing != self.last_miss:
+                self.last_miss = missing
+                self.misses += 1
+                self.confirmed_tuner.clear()
+                self.pending_miss = None
+
+    @property
+    def proven(self):
+        return (len(self.confirmed_tuner) >= 2 and
+                self.REQUIRED <= self.confirmed_lifecycle and self.misses == 0)
+
+
 class EventMonitor:
     def __init__(self, transport, on_event, on_lost, metrics, on_ready=None):
         self.transport = transport
@@ -52,6 +141,7 @@ class EventMonitor:
         self.verified = False
         self.pending_stamp = None
         self.retry_after = 0
+        self.evidence = EventEvidence()
 
     def start(self, create_task, baseline):
         if self.transport is None or baseline is None:
@@ -63,6 +153,7 @@ class EventMonitor:
         self.verified = False
         self.ready = False
         self.pending_stamp = None
+        self.evidence.reset()
         self.task = create_task(self.run(baseline))
 
     def stop(self):
@@ -78,6 +169,23 @@ class EventMonitor:
                 and self.pending_stamp is not None and stamp == self.pending_stamp):
             self.verified = True
         return self.verified
+
+    def observe_snapshot(self, report, stamp, device_clock):
+        source = getattr(self.transport, "event_source", None)
+        if source != "bridge" or not self.ready:
+            return
+        self.evidence.sample(report, stamp, device_clock)
+        self.metrics["bridge_confirmed_tuner"] = len(self.evidence.confirmed_tuner)
+        self.metrics["bridge_confirmed_lifecycle"] = sorted(self.evidence.confirmed_lifecycle)
+        self.metrics["bridge_missed_tuner"] = self.evidence.misses
+
+    def polling_seconds(self, report, fallback):
+        if (self.ready and getattr(self.transport, "event_source", None) == "bridge"
+                and self.evidence.proven and mode(report) is not None):
+            return None
+        if mode(report) == "live":
+            return live_poll_seconds(self.verified)
+        return fallback
 
     async def run(self, baseline):
         lines = EventLines()
@@ -98,6 +206,7 @@ class EventMonitor:
                         stamp = lifecycle_stamp(line)
                         if stamp is not None and stamp > lifecycle_seen:
                             lifecycle_seen = stamp
+                            self.evidence.note(line, stamp)
                             self.metrics["lifecycle_events"] = self.metrics.get("lifecycle_events", 0) + 1
                             self.on_event()
                         continue
@@ -106,6 +215,7 @@ class EventMonitor:
                         continue
                     seen = stamp
                     self.pending_stamp = stamp
+                    self.evidence.note(line, stamp)
                     self.metrics["stream_events"] = self.metrics.get("stream_events", 0) + 1
                     self.on_event()
         except asyncio.CancelledError:

@@ -126,6 +126,9 @@ class AutomaticBridge:
         transport = self.manager.transport
         if self.closed or self.disabled or transport is None or status not in ACTIVE:
             return
+        if self.clock() < getattr(transport, "bridge_retry_after", 0):
+            self.status = "fallback_adb"
+            return
         if getattr(transport, "event_source", None) == "bridge":
             self.status = "connected"
             self.failures = 0
