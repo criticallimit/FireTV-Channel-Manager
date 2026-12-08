@@ -138,19 +138,41 @@ class DirectADB:
 
     async def command(self, command):
         """One execution only; never retry a potentially mutating shell command."""
+        return await self._execute(command, read_only=False)
+
+    async def playback_snapshot(self, command):
+        """A read-only snapshot may be repeated once after a TCP timeout."""
+        return await self._execute(command, read_only=True)
+
+    async def _execute(self, command, *, read_only):
+        from adb_shell.exceptions import TcpTimeoutException
         async with self.lock:
+            phase = "connect"
             try:
-                async with asyncio.timeout(45):
-                    await self._connect()
-                    return await self.device.shell(command, transport_timeout_s=5,
-                                                   read_timeout_s=35, timeout_s=40)
+                # A single shared deadline covers reconnect and read, not
+                # a separate full timeout for each attempt.
+                async with asyncio.timeout(30 if read_only else 45):
+                    for attempt in range(2 if read_only else 1):
+                        phase = "connect"
+                        try:
+                            await self._connect()
+                            phase = "shell"
+                            return await self.device.shell(command,
+                                transport_timeout_s=10 if read_only else 5,
+                                read_timeout_s=20 if read_only else 35,
+                                timeout_s=25 if read_only else 40)
+                        except TcpTimeoutException:
+                            if not read_only or attempt:
+                                raise
+                            await self._close()
+                            # Reopen the same transport; no parallel connection.
             except asyncio.CancelledError:
                 await self._close()
                 raise
             except Exception as exc:
                 await self._close()
-                raise HomeAssistantError("ADB-Verbindung/Befehl fehlgeschlagen: " +
-                                         type(exc).__name__) from exc
+                raise HomeAssistantError(
+                    f"ADB {phase}: {type(exc).__name__}: {exc}") from exc
 
     async def discover(self):
         response = await self.command(

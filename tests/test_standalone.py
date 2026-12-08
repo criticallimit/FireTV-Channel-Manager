@@ -127,3 +127,25 @@ class StandaloneTests(unittest.IsolatedAsyncioTestCase):
             await transport.wake()
         self.assertEqual(transport.command.await_count, 2)
         hass.async_add_executor_job.assert_awaited_once()
+
+
+    async def test_timeout_reconnects_only_read_only_snapshot(self):
+        from adb_shell.exceptions import TcpTimeoutException
+        transport = DirectADB(types.SimpleNamespace(), "192.168.1.20")
+        first = types.SimpleNamespace(available=True, shell=AsyncMock(side_effect=TcpTimeoutException("read timeout")), close=AsyncMock())
+        second = types.SimpleNamespace(available=True, shell=AsyncMock(return_value="FCM_END"), close=AsyncMock())
+        transport.device = first
+        async def connect():
+            if transport.device is None:
+                self.assertEqual(first.close.await_count, 1)
+                transport.device = second
+        transport._connect = AsyncMock(side_effect=connect)
+        self.assertEqual(await transport.playback_snapshot("read-only"), "FCM_END")
+        self.assertEqual(first.shell.await_count, 1)
+        self.assertEqual(second.shell.await_count, 1)
+        self.assertEqual(transport._connect.await_count, 2)
+        second.shell.side_effect = TcpTimeoutException("read timeout")
+        with self.assertRaises(RuntimeError):
+            await transport.command("input keyevent 24")
+        self.assertEqual(second.shell.await_count, 2)
+        self.assertIsNone(transport.device)

@@ -380,7 +380,11 @@ class PlaybackReader:
                 # or a global record count that can silently lose TV events.
                 self.metrics["samples"] += 1
                 try:
-                    raw = await self.manager.command(CURRENT_COMMAND)
+                    transport = getattr(self.manager, "transport", None)
+                    if transport is not None:
+                        raw = await transport.playback_snapshot(CURRENT_COMMAND)
+                    else:
+                        raw = await self.manager.command(CURRENT_COMMAND)
                 finally:
                     duration = monotonic() - started
                     self.manager.last_playback_query_seconds = round(duration, 3)
