@@ -9,6 +9,7 @@ import logging
 from time import monotonic
 
 from homeassistant.exceptions import HomeAssistantError
+from .command_gate import background_slot
 
 PORT = 18746
 PACKAGE = "de.criticallimit.firetvbridge"
@@ -106,7 +107,7 @@ async def disable_bridge(manager):
 
 
 class AutomaticBridge:
-    """Provision only after an observed awake TV, on an independent ADB peer."""
+    """Provision on the existing serialized ADB connection, never another peer."""
     def __init__(self, manager, create_task, disabled=False, clock=monotonic):
         self.manager = manager
         self.create_task = create_task
@@ -145,11 +146,8 @@ class AutomaticBridge:
         self.task = self.create_task(self.run())
 
     async def run(self):
-        from .transport import DirectADB
         transport = self.manager.transport
         self.status = "configuring"
-        peer = DirectADB(self.manager.hass, transport.host, transport.mac)
-        peer.signer = transport.signer
         try:
             async with self.manager.bridge_lock:
                 if self.closed or self.disabled or self.previous not in ACTIVE:
@@ -157,8 +155,13 @@ class AutomaticBridge:
                 if getattr(transport, "event_source", None) == "bridge":
                     self.status = "connected"
                     return
-                # Never turn the TV on and never send a remote key.
-                await configure_bridge(self.manager, install=True, peer=peer)
+                # Never race status/controls or open another ADB transport.
+                async with background_slot(self.manager) as acquired:
+                    if not acquired:
+                        self.status = "waiting_for_idle"
+                        self.next_attempt = self.clock() + 15
+                        return
+                    await configure_bridge(self.manager, install=True)
                 self.status = "paired"
                 self.failures = 0
                 self.next_attempt = self.clock() + 300
@@ -173,7 +176,10 @@ class AutomaticBridge:
             self.next_attempt = self.clock() + min(3600, 300 * 2 ** min(self.failures - 1, 4))
             _LOGGER.debug("Automatic TV bridge unavailable (%s); ADB remains active", type(exc).__name__)
         finally:
-            await peer.close()
+            # Even a failed setup must reconcile the main playback state.
+            refresh = getattr(self.manager, "request_playback_refresh", None)
+            if refresh is not None and not self.closed:
+                refresh(reconcile=True)
 
     def set_disabled(self, disabled):
         self.disabled = disabled

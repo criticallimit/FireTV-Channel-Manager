@@ -12,3 +12,6 @@ No physical-TV validation yet. Required acceptance: switch using the physical re
 
 ## Automatic evidence gate (1.0.24)
 A network handshake is not proof of tuner coverage. Two distinct tuner events and independent observations of sleep, wake, leave Live TV and return to Live TV are required in the current connection before periodic status polling is disabled. Normal usage supplies the evidence; no scripted user actions are necessary. On disconnect the normal polling interval is restored immediately, with a reconciliation snapshot in every previously known power/source mode. Two missed tuner events observed by the safety snapshots put the bridge in a one-hour cooldown and use ADB instead. The independent EPG timer stays active. Silent future firmware changes cannot be ruled out; physical TV verification is still necessary.
+
+## 1.0.25: serialized ADB recovery
+Avoid concurrent ADB connections on vendor TVs. Provisioning shares the primary ADB transport and command gate; the passive ADB log stream is suspended in favor of regular shared snapshots until the independent TCP bridge is available. One quick retry follows a failed status read, then normal offline backoff. Actual root cause of the reported unavailable sensors still requires device diagnostics.

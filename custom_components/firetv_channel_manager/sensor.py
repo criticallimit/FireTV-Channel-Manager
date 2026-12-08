@@ -49,6 +49,7 @@ class PlaybackCoordinator(DataUpdateCoordinator):
         self._control_generation = 0
         self._control_closed = False
         self._stream_restart_task = None
+        self._read_failures = 0
         self._metadata_ready = False
         self._metadata_attempt_at = None
         self.reader = PlaybackReader(manager)
@@ -68,9 +69,9 @@ class PlaybackCoordinator(DataUpdateCoordinator):
                 # Keep the last published report; explicit control will refresh.
                 self.reader.metrics["stream_verified"] = self.monitor.verified
                 return self.data
+            self._read_failures = 0
+            self.reader.metrics["last_playback_error"] = None
             if status in ("live_tv", "unknown_channel", "off", "not_live_tv", "not_broadcast"):
-                # Keep the listener connected in reachable standby and other
-                # apps, so that waking/returning to Live TV can trigger it.
                 self.monitor.start(self._start_stream, self.reader.last_device_clock)
             if status in ("live_tv", "unknown_channel"):
                 self.monitor.confirm(self.reader.tracker.last_event)
@@ -106,7 +107,12 @@ class PlaybackCoordinator(DataUpdateCoordinator):
             self.reader.metrics["epg_requests"] = self.programme_reader.requests
             return {**report, "programme": programme}
         except (HomeAssistantError, OSError, ValueError) as exc:
-            self.update_interval = timedelta(seconds=60)
+            self._read_failures += 1
+            self.reader.metrics["last_playback_error"] = type(exc).__name__ + ": " + str(exc)[:160]
+            self.reader.metrics["event_only"] = False
+            # One short retry for a transient transport loss; then normal
+            # offline backoff. Do not present an unconfirmed channel as live.
+            self.update_interval = timedelta(seconds=5 if self._read_failures == 1 else 60)
             self.monitor.stop()
             self._cancel_programme()
             self._publish_position({"status": "unavailable"})
@@ -161,7 +167,7 @@ class PlaybackCoordinator(DataUpdateCoordinator):
         self.update_interval = timedelta(seconds=poll_seconds(report))
         # When polling was disabled, a fresh refresh is essential to re-arm it,
         # even if the last known state was standby or another app.
-        if report.get("status") != "unavailable" and self._control_refresh_cancel is None:
+        if report.get("status") != "unavailable" and self._read_failures == 0 and self._control_refresh_cancel is None:
             self.request_after_control(reconcile=True)
 
     @callback

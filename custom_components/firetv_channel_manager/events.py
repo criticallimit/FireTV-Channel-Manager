@@ -144,7 +144,7 @@ class EventMonitor:
         self.evidence = EventEvidence()
 
     def start(self, create_task, baseline):
-        if self.transport is None or baseline is None:
+        if self.transport is None or baseline is None or not getattr(self.transport, 'can_stream', True):
             return
         if self.task is not None and not self.task.done():
             return

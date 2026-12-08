@@ -1491,3 +1491,49 @@ class BridgeEvidenceTests(unittest.TestCase):
         e.sample({"status": "live_tv"}, 106, 110)
         self.assertEqual(e.misses, 1)
         self.assertFalse(e.proven)
+
+
+class SingleConnectionBridgeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_unpaired_monitor_does_not_open_adb_listener(self):
+        import asyncio
+        from fcm_test.events import EventMonitor
+        monitor = EventMonitor(types.SimpleNamespace(can_stream=False), lambda: None, lambda: None, {})
+        monitor.start(asyncio.create_task, 100)
+        self.assertIsNone(monitor.task)
+        self.assertEqual(monitor.polling_seconds({"status": "live_tv"}, 15), 15)
+
+    async def test_auto_install_uses_existing_transport_and_shared_lock(self):
+        import asyncio
+        from unittest.mock import AsyncMock, patch
+        from fcm_test.bridge import AutomaticBridge
+        manager = types.SimpleNamespace(
+            transport=types.SimpleNamespace(bridge_secret=None, event_source=None),
+            lock=asyncio.Lock(), bridge_lock=asyncio.Lock(),
+            request_playback_refresh=lambda **kw: None)
+        auto = AutomaticBridge(manager, asyncio.create_task, clock=lambda: 100)
+        async def configure(m, install):
+            self.assertIs(m, manager)
+            self.assertTrue(install)
+            self.assertTrue(manager.lock.locked())
+        with patch("fcm_test.bridge.configure_bridge", side_effect=configure) as call:
+            auto.observe({"status": "live_tv"})
+            await auto.task
+            call.assert_awaited_once_with(manager, install=True)
+        self.assertFalse(manager.lock.locked())
+        auto.close()
+
+    async def test_no_provision_while_user_operation_has_lock(self):
+        import asyncio
+        from unittest.mock import AsyncMock, patch
+        from fcm_test.bridge import AutomaticBridge
+        manager = types.SimpleNamespace(
+            transport=types.SimpleNamespace(bridge_secret=None, event_source=None),
+            lock=asyncio.Lock(), bridge_lock=asyncio.Lock())
+        auto = AutomaticBridge(manager, asyncio.create_task, clock=lambda: 100)
+        with patch("fcm_test.bridge.configure_bridge", new_callable=AsyncMock) as call:
+            async with manager.lock:
+                auto.observe({"status": "live_tv"})
+                await auto.task
+                call.assert_not_awaited()
+                self.assertEqual(auto.status, "waiting_for_idle")
+        auto.close()

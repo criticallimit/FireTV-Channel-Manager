@@ -1,5 +1,6 @@
 """Independent local ADB transport and Wake-on-LAN, no HA ADB service."""
 import asyncio
+from contextlib import aclosing
 import ipaddress
 import re
 import socket
@@ -156,31 +157,24 @@ class DirectADB:
                 raise HomeAssistantError("ADB-Verbindung/Befehl fehlgeschlagen: " +
                                          type(exc).__name__) from exc
 
+    @property
+    def can_stream(self):
+        return bool(self.bridge_secret) and monotonic() >= self.bridge_retry_after
+
     async def event_chunks(self, command):
-        """Prefer the authenticated TV app; fall back before announcing a new stream."""
-        if self.bridge_secret and monotonic() >= self.bridge_retry_after:
-            from .bridge import bridge_chunks
-            announced = False
-            try:
-                async for chunk in bridge_chunks(self.host, self.bridge_secret):
-                    announced = True
+        """Use only the independent TCP bridge, never a competing ADB session.
+
+        If the bridge is not usable, the coordinator's proven shared ADB
+        snapshot remains the fallback.
+        """
+        if not self.can_stream:
+            return
+        from .bridge import bridge_chunks
+        try:
+            async with aclosing(bridge_chunks(self.host, self.bridge_secret)) as stream:
+                async for chunk in stream:
                     self.event_source = "bridge"
                     yield chunk
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                if announced:
-                    # Let EventMonitor re-reconcile on a new stream.
-                    raise
-            else:
-                if announced:
-                    return
-            finally:
-                self.event_source = None
-        try:
-            async for chunk in self._adb_event_chunks(command):
-                self.event_source = "adb"
-                yield chunk
         finally:
             self.event_source = None
 
@@ -201,19 +195,6 @@ class DirectADB:
                         await self.device.shell('rm -f ' + target, read_timeout_s=5, timeout_s=5)
                 except Exception:
                     pass
-
-    async def _adb_event_chunks(self, command):
-        """One separate read-only TCP connection; control device stays untouched."""
-        peer = DirectADB(self.hass, self.host, self.mac)
-        peer.signer = self.signer
-        try:
-            async with asyncio.timeout(12):
-                await peer._connect()
-            async for chunk in peer.device.streaming_shell(
-                    command, transport_timeout_s=600, read_timeout_s=600, decode=False):
-                yield chunk
-        finally:
-            await peer.close()
 
     async def discover(self):
         response = await self.command(

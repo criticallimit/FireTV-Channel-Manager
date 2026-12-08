@@ -10,6 +10,7 @@ from .playback import inspect_playback
 from homeassistant.helpers import entity_registry as er
 from .button import Manager
 from .bridge import configure_bridge, disable_bridge, AutomaticBridge
+from .command_gate import foreground_slot
 from homeassistant.helpers.storage import Store
 
 DOMAIN = "firetv_channel_manager"
@@ -43,8 +44,9 @@ def _register_tune_service(hass):
     async def handle_bridge(call):
         manager = get_manager(call)
         async with manager.bridge_lock:
-            result = await configure_bridge(manager, install=call.data.get('install', True))
-            manager.auto_bridge.set_disabled(False)
+            async with foreground_slot(manager):
+                result = await configure_bridge(manager, install=call.data.get('install', True))
+                manager.auto_bridge.set_disabled(False)
         restart = getattr(manager, 'restart_event_stream', None)
         if restart:
             restart()
@@ -54,7 +56,8 @@ def _register_tune_service(hass):
         manager = get_manager(call)
         manager.auto_bridge.set_disabled(True)
         async with manager.bridge_lock:
-            result = await disable_bridge(manager)
+            async with foreground_slot(manager):
+                result = await disable_bridge(manager)
         restart = getattr(manager, 'restart_event_stream', None)
         if restart:
             restart()
