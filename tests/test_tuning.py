@@ -430,3 +430,19 @@ class BroadcastOverviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Kabelsender: ungeprüft / 1", report)
         self.assertIn("Kein nativer Senderexport sichtbar.", report)
         self.assertEqual(broadcast_diagnostic({}), "")
+
+
+    def test_experimental_native_txt_candidate_preserves_bytes_and_inventory(self):
+        from fcm_test.broadcast_experimental import candidate_for, compare_native
+        group = {"label": "Terrestrische Sender", "channel_count": 3}
+        raw = b"\xef\xbb\xbf40;n-tv HD;8468-16385-16900\r\n44;NITRO HD;8468-16385-16901\r\n50;ZDF HD;8468-16385-16902\r\n"
+        result, matched = candidate_for(group, raw, [{"name": "ZDF"}, {"name": "n-tv"}])
+        self.assertEqual(matched, 2)
+        self.assertEqual(result, b"\xef\xbb\xbf1;ZDF HD;8468-16385-16902\r\n2;n-tv HD;8468-16385-16900\r\n40;NITRO HD;8468-16385-16901\r\n")
+        self.assertTrue(compare_native(group, raw, result, True))
+        self.assertFalse(compare_native(group, raw, result))
+        self.assertTrue(compare_native(group, result, result))
+        self.assertFalse(compare_native(group, result, result.replace(b"NITRO HD", b"OTHER HD"), True))
+        from fcm_test.tuning import verified_rows
+        with self.assertRaises(RuntimeError):
+            verified_rows({"broadcast_experimental_active": True})

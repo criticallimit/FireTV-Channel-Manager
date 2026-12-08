@@ -75,3 +75,14 @@ all existing release checks and the expanded broadcast unit test suite.
 Stable main and its release workflow remain unchanged. The beta is for
 actual device validation of discovery and the existing HD+ path; non-HD+
 imports are still disabled. Roll back to 0.1.25 if device navigation differs.
+
+## Beta 2 experimental import
+
+Exactly one configured non-HD+ broadcast list may use the explicit existing
+sync/restore buttons if native export format and timestamped filename are
+recognized, original bytes are saved, and the TV exposes the native import
+menu. Preserve all non-number fields; compare the fresh export after import.
+No automatic retry or rollback on an unconfirmed dialog. Multiple configured
+lists remain read-only pending evidence about shared numbering. Numeric
+switching for experimental lists remains disabled. No hardware verification
+for DVB-C/T is claimed. Stable 0.1.25 remains unchanged.

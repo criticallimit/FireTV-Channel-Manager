@@ -33,6 +33,8 @@ def resolve_guide_id(payload, channel_id):
 
 
 def verified_rows(data):
+    if data.get("broadcast_experimental_active"):
+        raise HomeAssistantError("Numerische Senderwahl für experimentelle Broadcast-Liste noch nicht verifiziert.")
     verification = data.get("last_verification") or {}
     staged = data.get("staged") or {}
     if not verification.get("verified") or verification.get("expected_sha256") != staged.get("sha256"):

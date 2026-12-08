@@ -11,6 +11,7 @@ from homeassistant.helpers.storage import Store
 from .guide_sync import prepare, stage, export_paths, read_verified, compare_exports, diagnose_saved
 from .controls import REMOTE_KEYS, press_remote_key
 from .broadcast_plan import save_broadcast_preview, plan_broadcast_restore
+from .broadcast_experimental import run_experimental
 from .inventory import (read_broadcast_overview, require_verified_sync_groups,
                         verify_broadcast_export, configured_broadcast_groups, backup_broadcast_groups,
                         broadcast_diagnostic)
@@ -441,6 +442,26 @@ class Manager:
         self.notify("1/4 – Broadcast-Senderbestand prüfen und sichern.")
         overview = await read_broadcast_overview(self)
         active = configured_broadcast_groups(overview)
+        if len(active) == 1 and active[0]["label"] != "HD+":
+            group = active[0]
+            data = await self.store.async_load() or {}
+            saved = data.get("broadcast_original") if original else None
+            if original and not saved:
+                raise HomeAssistantError("Broadcast-Originalsicherung fehlt.")
+            # Do not let a previous satellite tuning map address a different list.
+            data["broadcast_experimental_active"] = True
+            await self.store.async_save(data)
+            archive = await backup_broadcast_groups(self, overview)
+            if not archive["complete"]:
+                raise HomeAssistantError("Broadcast-Sicherung unvollständig. Keine Sender verändert.")
+            guide = None
+            if not original:
+                preview = await save_broadcast_preview(self, archive)
+                guide = [{"id": e["guide_id"], "name": e["name"]} for e in preview["entries"]]
+            self.notify("Experimenteller Broadcast-Import – Originalsicherung vorhanden.")
+            report = await run_experimental(self, group, archive, original=saved, guide=guide)
+            self.notify(f"Experimenteller Broadcast-Import verifiziert: {report['count']} Sender.")
+            return
         if len(active) != 1 or active[0]["native_export"] != "verified_hdplus":
             if original:
                 data = await self.store.async_load() or {}
@@ -488,6 +509,9 @@ class Manager:
         report = await self.verify_order()
         if not report["verified"]:
             raise HomeAssistantError(f"Import nicht verifiziert: {len(report['differences'])} abweichende Plätze. Diagnose anzeigen.")
+        data = await self.store.async_load() or {}
+        data.pop("broadcast_experimental_active", None)
+        await self.store.async_save(data)
         self.notify(f"4/4 – {'Original wiederhergestellt' if original else 'TV Guide synchronisiert'}. {report['actual_count']} Sender; keine abweichenden Programmplätze.")
 
 
