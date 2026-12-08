@@ -63,7 +63,7 @@ CURRENT_COMMAND = (
     "echo FCM_END"
 )
 STARTUP_COMMAND = CURRENT_COMMAND.replace(
-    "logcat -d -t 3000 -v epoch -s tvsdk_HbbTvTisSession:I StationTuner:V '*:S' 2>/dev/null;",
+    "logcat -d -t 3000 -v epoch 2>/dev/null | grep -E 'tvsdk_HbbTvTisSession.*onChannelChanged|StationTuner.*Tune to' | tail -n 80;",
     "logcat -d -v epoch 2>/dev/null "
     "| grep -E 'tvsdk_HbbTvTisSession.*onChannelChanged|StationTuner.*Tune to' | tail -n 80;"
 )
