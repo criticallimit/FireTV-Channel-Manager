@@ -1,9 +1,4 @@
-"""Inspect the native channel-management overview without modifying channels.
-
-A total shown by the TV is not the sum of arbitrary groups: favourites,
-provider groups and broadcast lists can overlap. Keep the labels observed
-on the device, and never infer that a single native export covers all.
-"""
+"""Inspect native Broadcast-Sender groups only; never modify channels."""
 import asyncio
 import re
 import xml.etree.ElementTree as ET
@@ -81,34 +76,34 @@ def resource_rows(root):
 
 
 def parse_channel_overview(xml, total=None):
+    """Use only the native broadcast section, never the global guide count."""
     root = menu_root(xml)
-    labels = visible_labels(root)
-    if not any(n.get("package") == "com.amazon.tv.livetv" for n in root.iter("node")):
-        raise HomeAssistantError("Native Fire-TV-Senderverwaltung nicht erkannt.")
-    # These are actual observed headings, not a whitelist of source providers.
-    if not any(v in labels for v in ("Live-TV-Quellen", "Meine Listen", "Broadcast-Sender", "Alle Sender verwalten")):
-        raise HomeAssistantError("Übersicht der Senderverwaltung nicht eindeutig erkannt.")
-    native_rows = resource_rows(root)
-    if native_rows:
-        return {"displayed_total": total, "visible_entries": native_rows, "visible_labels": labels,
-                "scope": "visible_overview_only", "complete_inventory": False}
-    rows = []
-    for node in root.iter("node"):
-        if node.get("focusable") != "true" or node.get("enabled") != "true":
-            continue
-        if any(c is not node and c.get("focusable") == "true" for c in node.iter("node")):
-            continue
-        label = label_for(node)
-        if not label:
-            continue
-        counts = set(displayed_counts(label))
-        record = {"label": label, "displayed_count": next(iter(counts)) if len(counts) == 1 else None}
-        if record not in rows:
-            rows.append(record)
-    if not rows:
-        raise HomeAssistantError("Keine auswählbaren Einträge in der Senderübersicht erkannt.")
-    return {"displayed_total": total, "visible_entries": rows, "visible_labels": labels,
-            "scope": "visible_overview_only", "complete_inventory": False}
+    rows = resource_rows(root)
+    if "Broadcast-Sender" not in visible_labels(root):
+        raise HomeAssistantError("Broadcast-Senderübersicht nicht erkannt.")
+    broadcast = [r for r in rows if r["category"] == "Broadcast-Sender"]
+    if not broadcast:
+        raise HomeAssistantError("Keine Broadcast-Listen sichtbar.")
+    groups = []
+    for row in broadcast:
+        count = row["displayed_count"]
+        if row["subtitle"] == "Zum Hinzufügen auswählen":
+            state = "not_configured"
+        elif count is not None:
+            state = "configured" if count > 0 else "empty"
+        else:
+            state = "unknown"
+        groups.append({"label": row["label"], "channel_count": count,
+                       "state": state, "native_export": "verified_hdplus" if row["label"] == "HD+" and state == "configured" else "unverified"})
+    # The following section heading proves the broadcast section ended
+    # within this screen, but does not prove a complete channel export.
+    boundary = any(n.get("resource-id", "").endswith("/channel_management_station_group_category_title")
+                   and n.get("text") == "Streaming-Sender" for n in root.iter("node"))
+    complete_groups = boundary and all(g["state"] != "unknown" for g in groups)
+    return {"scope": "broadcast_only", "groups": groups,
+            "broadcast_count": sum(g["channel_count"] or 0 for g in groups) if complete_groups else None,
+            "global_displayed_total": total, "group_overview_complete": complete_groups,
+            "complete_inventory": False}
 
 
 async def inspect_channel_overview(manager):
@@ -133,77 +128,3 @@ async def inspect_channel_overview(manager):
         raise HomeAssistantError("Übersicht der Senderverwaltung konnte nicht gelesen werden.")
 
 
-def parse_favorites_editor(xml):
-    """Read the visible shared editor without assuming a complete list."""
-    root = menu_root(xml)
-    prefix = "com.amazon.tv.livetv:id/"
-    def nodes(parent, resource):
-        return [n for n in parent.iter("node") if n.get("resource-id") == prefix + resource]
-    if not nodes(root, "layout_channel_management_custom_station_editor_root"):
-        raise HomeAssistantError("Gemeinsame Favoritenverwaltung nicht erkannt.")
-    tabs = [{"label": n.get("text", ""), "selected": n.get("selected") == "true"}
-            for n in nodes(root, "favorite_manager_tab_text") if n.get("text")]
-    selected = [tab["label"] for tab in tabs if tab["selected"]]
-    if len(selected) != 1:
-        raise HomeAssistantError("Ausgewählte Sendergruppe nicht eindeutig.")
-    title = nodes(root, "select_all_row_title")
-    heading = title[0].get("text", "") if len(title) == 1 else ""
-    rows = []
-    for row in nodes(root, "layout_channel_management_station_row_root"):
-        def field(resource):
-            matches = nodes(row, resource)
-            return matches[0].get("text", "").strip() if len(matches) == 1 else ""
-        number, name, provider = (field("station_row_number"), field("station_row_title"),
-                                  field("station_row_provider_name_title"))
-        if not name:
-            continue
-        description = row.get("text", "")
-        selected_flag = (True if "Kontrollkästchen ausgewählt" in description else
-                         False if "Kontrollkästchen nicht ausgewählt" in description else None)
-        # Keep the original display title and number, not an assumed tuning ID.
-        rows.append({"display_number": number or None, "display_title": name,
-                     "provider": provider or None, "favorite": selected_flag,
-                     "encrypted": "Verschlüsselt" in description})
-    total_match = re.fullmatch(r"Alle Favoriten \((\d+)\)", heading)
-    return {"tabs": tabs, "selected_tab": selected[0], "heading": heading,
-            "favorite_total": int(total_match.group(1)) if total_match else None,
-            "can_reorder_visible": bool(nodes(root, "change_order_button")),
-            "rows": rows, "scope": "visible_editor_only", "complete_inventory": False}
-
-
-def parse_provider_editor(xml):
-    """Read numbered and unnumbered station rows; never invent tuning numbers."""
-    root = menu_root(xml)
-    prefix = "com.amazon.tv.livetv:id/"
-    def nodes(parent, resource):
-        return [n for n in parent.iter("node") if n.get("resource-id") == prefix + resource]
-    def field(parent, resource):
-        matches = nodes(parent, resource)
-        return matches[0].get("text", "").strip() if len(matches) == 1 else ""
-    if not nodes(root, "layout_channel_management_station_list_editor_root"):
-        raise HomeAssistantError("Sendergruppenverwaltung nicht erkannt.")
-    provider = field(root, "station_list_editor_station_group_name")
-    if not provider:
-        raise HomeAssistantError("Sendergruppe nicht eindeutig.")
-    heading = field(root, "select_all_row_title")
-    counts = re.fullmatch(r"Alle auswählen \((\d+) von (\d+)\)", heading)
-    rows = []
-    skipped = 0
-    for row in nodes(root, "layout_channel_management_station_row_root"):
-        name = field(row, "station_row_title")
-        if not name:
-            skipped += 1
-            continue
-        description = row.get("text", "")
-        rows.append({"display_number": field(row, "station_row_number") or None,
-                     "display_title": name,
-                     "provider": field(row, "station_row_provider_name_title") or provider,
-                     "selected_for_edit": True if "Kontrollkästchen ausgewählt" in description else
-                     False if "Kontrollkästchen nicht ausgewählt" in description else None,
-                     "tuning_id": None})
-    return {"provider": provider, "displayed_count": int(counts.group(2)) if counts else None,
-            "selected_for_edit_count": int(counts.group(1)) if counts else None,
-            "sorting": field(root, "select_all_row_sorting_method") or None,
-            "advanced_options_visible": bool(nodes(root, "advanced_option_hint")),
-            "rows": rows, "clipped_rows": skipped,
-            "scope": "visible_provider_editor_only", "complete_inventory": False}
