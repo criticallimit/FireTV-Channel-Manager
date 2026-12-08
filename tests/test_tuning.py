@@ -662,11 +662,14 @@ class PlaybackProbeTests(unittest.IsolatedAsyncioTestCase):
                "inputId: com.vewd.core.tis/.SatelliteHbbTvInputService\n"
                "FCM_MEDIA\nmetadata: unknown\nFCM_TUNE_EVENTS\n"
                "StationTuner: Tune to ZDF HD\nFCM_END\n")
-        manager = types.SimpleNamespace(lock=asyncio.Lock(), command=AsyncMock(return_value=raw))
+        manager = types.SimpleNamespace(lock=asyncio.Lock(), command=AsyncMock(return_value=raw),
+                                        store=types.SimpleNamespace(async_load=AsyncMock(return_value={})))
         result = await inspect_playback(manager)
         self.assertIn("ZDF HD", result["tune_events"])
         self.assertIn("SatelliteHbbTvInputService", result["tuner"])
-        manager.command.assert_awaited_once_with(COMMAND)
+        self.assertEqual(manager.command.await_count, 2)
+        self.assertEqual(manager.command.await_args_list[0].args, (COMMAND,))
+        self.assertIn("parsed_result", result)
         for forbidden in ("input keyevent", "am start", "logcat -c", "content update"):
             self.assertNotIn(forbidden, COMMAND)
         with self.assertRaises(RuntimeError):
@@ -742,7 +745,7 @@ class NativeTunerEventTests(CurrentChannelTrackerTests):
         self.assertEqual(result["service_id"], 11110)
         self.assertEqual(result["reception"], "satellite")
         self.assertEqual(result["source"], "tuner_reported_selection")
-        self.assertIn("tvsdk_HbbTvTisSession:I", CURRENT_COMMAND)
+        self.assertIn("tvsdk_HbbTvTisSession.*onChannelChanged", CURRENT_COMMAND)
         self.assertEqual(tracker.update(self.sections(self.native(), clock="1796749260"))["name"], "ZDF HD")
         result = tracker.update(self.sections(self.native("1796749261.555", "RTL HD", 3), clock="1796749262"))
         self.assertEqual(result["name"], "RTL HD")
@@ -937,3 +940,48 @@ class RestoredPlaybackTests(NativeTunerEventTests):
         for sections in (self.sections("", session="different"), self.sections("", power="Asleep"),
                          self.sections("", activity="mResumedActivity: other.app/.Main")):
             self.assertFalse(restore_session(PlaybackTracker(), sections, saved))
+
+
+class PlaybackReaderRecoveryTests(unittest.IsolatedAsyncioTestCase):
+    def sections(self, event="", clock="1796749200", power="Awake"):
+        fixture = NativeTunerEventTests()
+        return fixture.sections(event, clock=clock, power=power)
+
+    def raw(self, sections):
+        return "\n".join(line for name in ("POWER", "ACTIVITY", "TUNER", "MEDIA", "TUNE_EVENTS")
+                         for line in ("FCM_" + name, sections[name.lower()])) + "\nFCM_END\n"
+
+    async def test_real_reader_recovers_after_busy_and_restart(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from fcm_test.playback import PlaybackReader, PLAYBACK_CACHE
+        state = {}
+        async def load():
+            return dict(state)
+        async def save(data):
+            state.clear()
+            state.update(data)
+        event = NativeTunerEventTests().native()
+        manager = types.SimpleNamespace(lock=asyncio.Lock(),
+            command=AsyncMock(return_value=self.raw(self.sections(event))),
+            store=types.SimpleNamespace(async_load=load, async_save=save))
+        reader = PlaybackReader(manager)
+        self.assertEqual((await reader.read())["name"], "ZDF HD")
+        self.assertIn(PLAYBACK_CACHE, state)
+        async with manager.lock:
+            self.assertEqual((await reader.read())["status"], "busy")
+        manager.command.return_value = self.raw(self.sections("", clock="1796749250"))
+        self.assertEqual((await reader.read())["name"], "ZDF HD")
+        reader = PlaybackReader(manager)
+        manager.command.return_value = self.raw(self.sections("", clock="1796749251", power=""))
+        self.assertEqual((await reader.read())["status"], "unknown")
+        self.assertIn(PLAYBACK_CACHE, state)
+        manager.command.return_value = self.raw(self.sections("", clock="1796749252"))
+        self.assertEqual((await reader.read())["name"], "ZDF HD")
+        fresh = NativeTunerEventTests().native("1796749253.555", "VOX HD", 91)
+        manager.command.return_value = self.raw(self.sections(fresh, clock="1796749254"))
+        self.assertEqual((await reader.read())["name"], "VOX HD")
+        self.assertEqual(state[PLAYBACK_CACHE]["selection"]["name"], "VOX HD")
+        manager.command.return_value = self.raw(self.sections("", clock="1796749255", power="Asleep"))
+        self.assertEqual((await reader.read())["status"], "off")
+        self.assertNotIn(PLAYBACK_CACHE, state)

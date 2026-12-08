@@ -20,7 +20,7 @@ jobs:
           python -m compileall -q custom_components
           python -m unittest discover -s tests -p test_tuning.py -v
           python -m unittest discover -s tests -p test_standalone.py -v
-          python -c 'import json; assert json.load(open("custom_components/firetv_channel_manager/manifest.json"))["version"] == "1.0.10"'
+          python -c 'import json; assert json.load(open("custom_components/firetv_channel_manager/manifest.json"))["version"] == "1.0.11"'
           python - <<'PY'
           import sys, types, runpy
           from collections import Counter
@@ -195,9 +195,9 @@ jobs:
           cd custom_components/firetv_channel_manager
           zip -r ../../firetv_channel_manager.zip . -x '*/__pycache__/*' '__pycache__/*' '*.apk'
       - run: |
-          if gh release view v1.0.10 --json assets --jq '.assets[].name' | grep -Fxq firetv_channel_manager.zip; then
+          if gh release view v1.0.11 --json assets --jq '.assets[].name' | grep -Fxq firetv_channel_manager.zip; then
             echo "Release already published"; exit 0
           fi
-          gh release create v1.0.10 firetv_channel_manager.zip --target "$GITHUB_SHA" --title "1.0.10" --latest --notes "Small bugfixes"
+          gh release create v1.0.11 firetv_channel_manager.zip --target "$GITHUB_SHA" --title "1.0.11" --latest --notes "Small bugfixes"
         env:
           GH_TOKEN: ${{ github.token }}
