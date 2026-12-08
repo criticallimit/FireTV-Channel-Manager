@@ -80,7 +80,10 @@ class PlaybackCoordinator(DataUpdateCoordinator):
             self._schedule_programme_lookup(report)
             return {**report, "programme": programme}
         except (HomeAssistantError, OSError, ValueError) as exc:
-            self.update_interval = timedelta(seconds=60)
+            # A single failed read during active playback must not impose the
+            # offline interval. Only repeated failures use the 60 s backoff.
+            was_live = self.last_update_success and (self.data or {}).get("status") in ("live_tv", "unknown_channel")
+            self.update_interval = SCAN_INTERVAL if was_live else timedelta(seconds=60)
             self._publish_position({"status": "unavailable"})
             self._schedule_programme_lookup({"status": "unavailable"})
             stage = self.reader.metrics.get("last_failed_stage") or "coordinator"

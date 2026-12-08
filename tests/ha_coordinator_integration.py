@@ -63,3 +63,38 @@ async def test_slow_guide_cannot_block_actual_coordinator(hass):
         unsubscribe()
         await coordinator.async_shutdown()
         hass.services.async_remove("tv_guide", "get_guide")
+
+
+async def test_live_snapshot_failure_uses_normal_interval_then_offline_backoff(hass):
+    from homeassistant.exceptions import HomeAssistantError
+    entry = MockConfigEntry(domain="firetv_channel_manager", data={})
+    entry.add_to_hass(hass)
+    manager = SimpleNamespace(transport=None)
+    coordinator = PlaybackCoordinator(hass, entry, manager)
+    initial = {"status": "live_tv", "name": "ZDF HD", "number": 2, "reception": "satellite"}
+    new = {"status": "live_tv", "name": "VOX HD", "number": 9, "reception": "satellite"}
+    coordinator.reader.read = AsyncMock(side_effect=[
+        initial, HomeAssistantError("incomplete snapshot"), new,
+        HomeAssistantError("offline"), HomeAssistantError("still offline")])
+    unsubscribe = coordinator.async_add_listener(lambda: None)
+    try:
+        await coordinator.async_refresh()
+        assert coordinator.data["name"] == "ZDF HD"
+        await coordinator.async_refresh()
+        assert not coordinator.last_update_success
+        assert coordinator.update_interval == timedelta(seconds=15)
+        await coordinator.async_refresh()
+        assert coordinator.last_update_success
+        assert coordinator.data["name"] == "VOX HD"
+        await coordinator.async_refresh()
+        assert coordinator.update_interval == timedelta(seconds=15)
+        await coordinator.async_refresh()
+        assert coordinator.update_interval == timedelta(seconds=60)
+        assert coordinator.reader.read.await_count == 5
+    finally:
+        task = coordinator._programme_task
+        coordinator.close_control_refresh()
+        if task is not None:
+            await asyncio.gather(task, return_exceptions=True)
+        unsubscribe()
+        await coordinator.async_shutdown()
