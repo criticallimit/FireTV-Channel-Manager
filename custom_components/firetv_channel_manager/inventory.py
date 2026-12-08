@@ -241,6 +241,7 @@ async def backup_broadcast_groups(manager, overview):
         # A previous plan must not appear current after a new capture.
         data.pop("broadcast_preview", None)
         data.pop("broadcast_restore_preview", None)
+        data.pop("broadcast_native_targets", None)
         if archive["complete"]:
             data["broadcast_latest"] = archive
             if not data.get("broadcast_original"):
@@ -276,6 +277,12 @@ def broadcast_diagnostic(data):
     if preview:
         lines.append(f"TV Guide: {preview['matched']} / {preview['requested']} zugeordnet; "
                      f"{len(preview['duplicate_slots'])} doppelte Programmplätze.")
+    targets = data.get("broadcast_native_targets")
+    if targets:
+        if targets.get("error"):
+            lines.append("Gemeinsame Zielplanung: " + targets["error"])
+        else:
+            lines.append(f"Gemeinsame Zielplanung: {targets['count']} Sender in {len(targets['groups'])} nativen Dateien, nur Vorschau.")
     experimental = data.get("experimental_import")
     if experimental:
         lines.append("Experimenteller Import: " + experimental.get("status", "unbekannt"))

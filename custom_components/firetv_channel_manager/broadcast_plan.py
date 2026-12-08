@@ -5,6 +5,11 @@ from collections import Counter, defaultdict
 from homeassistant.exceptions import HomeAssistantError
 from .guide_sync import station_key, quality
 from .inventory import parse_broadcast_export
+from .broadcast_experimental import compare_native
+from .guide_sync import native_candidate
+import csv
+import io
+import re
 
 
 def broadcast_catalog(archive):
@@ -74,6 +79,11 @@ async def save_broadcast_preview(manager, archive):
     report = plan_broadcast(archive, [{"id": i, "name": channels[i]} for i in order])
     data = await manager.store.async_load() or {}
     data["broadcast_preview"] = report
+    if len(archive["groups"]) > 1:
+        try:
+            data["broadcast_native_targets"] = plan_native_targets(archive, report)
+        except HomeAssistantError as exc:
+            data["broadcast_native_targets"] = {"import_ready": False, "error": str(exc)}
     await manager.store.async_save(data)
     return report
 
@@ -124,3 +134,82 @@ def plan_broadcast_restore(original, current):
             "current_count": len(now), "groups": groups,
             "same_inventory": all(g["same_inventory"] for g in groups),
             "import_ready": False}
+
+
+def plan_native_targets(archive, preview):
+    """Build local per-group candidate files for a hypothetical shared order.
+
+    This does NOT establish that Fire TV supports a common numbering space.
+    No file is written to the television.
+    """
+    records = broadcast_catalog(archive)
+    def identity(r):
+        return r["group"], r["number"], r["native_id"]
+    indexed = {identity(r): r for r in records}
+    if len(indexed) != len(records):
+        raise HomeAssistantError("Senderbestand nicht eindeutig.")
+    chosen = []
+    used = set()
+    for entry in preview["entries"]:
+        if entry["status"] != "matched":
+            continue
+        key = identity(entry["station"])
+        if key not in indexed or key in used:
+            raise HomeAssistantError("TV-Guide-Zuordnung nicht eindeutig.")
+        chosen.append(indexed[key])
+        used.add(key)
+    remaining = sorted((r for r in records if identity(r) not in used),
+                       key=lambda r: (r["number"], r["group"], r["native_id"]))
+    order = chosen + remaining
+    targets = defaultdict(dict)
+    for position, row in enumerate(order, 1):
+        targets[row["group"]][row["number"]] = position
+    files = []
+    all_slots = []
+    for group in archive["groups"]:
+        label = group["label"]
+        raw = base64.b64decode(group["base64"], validate=True)
+        meta = {"label": label, "channel_count": group["expected_count"]}
+        fmt, parsed = parse_broadcast_export(meta, raw)
+        mapping = targets[label]
+        if set(mapping) != {r["number"] for r in parsed}:
+            raise HomeAssistantError("Zielplätze unvollständig.")
+        if fmt == "native_csv7":
+            rows = list(csv.reader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True))
+            for row in rows:
+                row[1] = str(mapping[int(row[1])])
+            rows.sort(key=lambda row: int(row[1]))
+            result = native_candidate(raw, rows)
+        else:
+            bom = b"\xef\xbb\xbf" if raw.startswith(b"\xef\xbb\xbf") else b""
+            body = raw[len(bom):]
+            lines = body.splitlines(keepends=True)
+            endings = {line[len(line.rstrip(b"\r\n")):] for line in lines} - {b""}
+            if len(lines) != len(parsed) or len(endings) > 1:
+                raise HomeAssistantError("Unbekannte native TXT-Zeilenstruktur.")
+            ending = next(iter(endings), b"\n")
+            rewritten = []
+            for line in lines:
+                match = re.fullmatch(rb"([0-9]+)(;.*)", line.rstrip(b"\r\n"))
+                if not match:
+                    raise HomeAssistantError("Native TXT-Programmplatzspalte nicht eindeutig.")
+                slot = mapping[int(match[1])]
+                rewritten.append((slot, str(slot).encode("ascii") + match[2]))
+            result = bom + ending.join(line for _, line in sorted(rewritten))
+            if body.endswith(b"\n"):
+                result += ending
+        _, after = parse_broadcast_export(meta, result)
+        if not compare_native(meta, raw, result, inventory_only=True):
+            raise HomeAssistantError("Native Senderdaten verändert.")
+        if Counter((mapping[r["number"]], r["native_id"], r["name"]) for r in parsed) != Counter(
+                (r["number"], r["native_id"], r["name"]) for r in after):
+            raise HomeAssistantError("Native Zielplätze stimmen nicht überein.")
+        all_slots.extend(r["number"] for r in after)
+        files.append({"group": label, "format": fmt, "count": len(after),
+                      "source_sha256": group["sha256"],
+                      "sha256": hashlib.sha256(result).hexdigest(),
+                      "candidate_base64": base64.b64encode(result).decode("ascii")})
+    if sorted(all_slots) != list(range(1, len(records) + 1)):
+        raise HomeAssistantError("Gemeinsame Zielplätze nicht eindeutig.")
+    return {"count": len(records), "matched": len(chosen), "groups": files,
+            "numbering_model": "hypothetical_global", "import_ready": False}

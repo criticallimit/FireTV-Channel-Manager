@@ -468,3 +468,23 @@ class BroadcastOverviewTests(unittest.IsolatedAsyncioTestCase):
         data.pop("broadcast_tuning")
         with self.assertRaises(RuntimeError):
             verified_rows(data)
+
+
+    def test_global_plan_keeps_native_group_files_and_all_stations(self):
+        from fcm_test.broadcast_plan import plan_broadcast, plan_native_targets
+        def group(label, raw, count):
+            return {"label": label, "base64": base64.b64encode(raw).decode(),
+                    "sha256": hashlib.sha256(raw).hexdigest(), "expected_count": count}
+        archive = {"complete": True, "expected_count": 4, "groups": [
+            group("HD+", b",1,,a,ZDF HD,DAS1,1\n,2,,b,RTL HD,DAS1,1\n", 2),
+            group("Terrestrische Sender", b"1;VOX HD;8468-16385-16900\r\n2;NITRO HD;8468-16385-16901\r\n", 2)]}
+        guide = [{"id": x.lower(), "name": x} for x in ("VOX", "ZDF")]
+        preview = plan_broadcast(archive, guide)
+        result = plan_native_targets(archive, preview)
+        self.assertEqual(result["count"], 4)
+        self.assertEqual(result["matched"], 2)
+        self.assertEqual(result["numbering_model"], "hypothetical_global")
+        self.assertFalse(result["import_ready"])
+        files = {f["group"]: base64.b64decode(f["candidate_base64"]) for f in result["groups"]}
+        self.assertEqual(files["HD+"], b",2,,a,ZDF HD,DAS1,1\n,3,,b,RTL HD,DAS1,1\n")
+        self.assertEqual(files["Terrestrische Sender"], b"1;VOX HD;8468-16385-16900\r\n4;NITRO HD;8468-16385-16901\r\n")
