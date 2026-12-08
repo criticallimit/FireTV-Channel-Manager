@@ -362,8 +362,17 @@ class Manager:
         if trace and trace.get("sha256") == staged.get("sha256") and trace.get("status") == "file_selected":
             await self.capture_import_trace(status="checked_before_export")
             data = await self.store.async_load() or {}
+        fresh_path, actual = await self.export_current()
+        report = compare_exports(expected, actual)
+        data["last_verification"] = {**report, "path": fresh_path, "sha256": hashlib.sha256(actual).hexdigest(), "actual_base64": base64.b64encode(actual).decode("ascii"), "expected_base64": base64.b64encode(expected).decode("ascii"), "expected_sha256": hashlib.sha256(expected).hexdigest(), "created": datetime.now(timezone.utc).isoformat()}
+        await self.store.async_save(data)
+        diffs = report["differences"]
+        self.notify(f"Frischer TV-Export: {fresh_path}\nSoll: {report['expected_count']} Sender; Ist: {report['actual_count']} Sender.\nDVB-Bestand identisch: {report['same_inventory']}; eindeutige Programmplätze: {report['unique_slots']}.\nAbweichende Plätze: {len(diffs)}.\n" + ("\n".join(diffs[:60]) if diffs else ("Reihenfolge verifiziert." if report["verified"] else "Bestand nicht verifiziert.")) + ("\nWeitere Abweichungen lokal gespeichert." if len(diffs)>60 else ""))
+        return report
+
+    async def export_current(self):
         before = await export_paths(self)
-        self.notify("Aktuelle Senderliste wird für den Soll-Ist-Vergleich exportiert. Fernseher bitte nicht bedienen.")
+        self.notify("Aktuelle Senderliste wird exportiert. Fernseher bitte nicht bedienen.")
         await self.open_hdplus()
         root = ET.fromstring(await self.xml())
         labels = {n.get("text", "") for n in root.iter("node")}
@@ -388,21 +397,25 @@ class Manager:
                 fresh_path = next(iter(fresh))
                 await asyncio.sleep(2)
                 actual = await read_verified(self, fresh_path)
-                report = compare_exports(expected, actual)
-                data["last_verification"] = {**report, "path": fresh_path, "sha256": hashlib.sha256(actual).hexdigest(), "actual_base64": base64.b64encode(actual).decode("ascii"), "expected_base64": base64.b64encode(expected).decode("ascii"), "expected_sha256": hashlib.sha256(expected).hexdigest(), "created": datetime.now(timezone.utc).isoformat()}
-                await self.store.async_save(data)
-                diffs = report["differences"]
-                self.notify(f"Frischer TV-Export: {fresh_path}\nSoll: {report['expected_count']} Sender; Ist: {report['actual_count']} Sender.\nDVB-Bestand identisch: {report['same_inventory']}; eindeutige Programmplätze: {report['unique_slots']}.\nAbweichende Plätze: {len(diffs)}.\n" + ("\n".join(diffs[:60]) if diffs else ("Reihenfolge verifiziert." if report["verified"] else "Bestand nicht verifiziert.")) + ("\nWeitere Abweichungen lokal gespeichert." if len(diffs)>60 else ""))
-                return report
+                return fresh_path, actual
             await asyncio.sleep(2)
         raise HomeAssistantError("Kein neuer nativer Export gefunden; keine Reihenfolge bestätigt.")
 
     async def synchronize(self, original=False):
         if await self.power_state() != "on":
             raise HomeAssistantError("Fernseher zuerst einschalten (Wake-on-LAN bleibt separat).")
-        self.notify("1/4 – Senderliste vorbereiten.")
-        if not original:
-            await prepare(self, notify=False)
+        self.notify("1/4 – Aktuelle Senderliste sichern und vorbereiten.")
+        fresh_path, current = await self.export_current()
+        if original:
+            data = await self.store.async_load() or {}
+            saved = data.get("native_original") or {}
+            if not saved.get("base64"):
+                raise HomeAssistantError("Originalsicherung fehlt.")
+            previous = base64.b64decode(saved["base64"], validate=True)
+            if not compare_exports(previous, current)["same_inventory"]:
+                raise HomeAssistantError("Aktueller Senderbestand unterscheidet sich von der Originalsicherung. Wiederherstellung gestoppt.")
+        else:
+            await prepare(self, notify=False, source_path=fresh_path)
         await stage(self, original=original)
         self.notify("2/4 – Native Importdatei öffnen.")
         await self.open_import()
