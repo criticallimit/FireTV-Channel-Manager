@@ -225,5 +225,5 @@ async def tune_verified(manager, number, name, channel_id):
         raise HomeAssistantError("Senderbefehl konnte nicht gesendet werden.")
     refresh = getattr(manager, "request_playback_refresh", None)
     if refresh is not None:
-        refresh()
+        refresh(number)
     return {"sent": True, "channel_id": channel_id, "number": number, "name": name}

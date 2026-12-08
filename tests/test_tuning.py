@@ -1256,3 +1256,39 @@ class RetainedLogRegressionTests(unittest.IsolatedAsyncioTestCase):
             raw = subprocess.check_output(["sh", "-c", CURRENT_COMMAND], env=env, text=True)
             result = PlaybackTracker().update(parse_probe(raw), startup=True)
             self.assertEqual(result["name"], "kabel eins HD")
+
+
+class FollowupTests(unittest.TestCase):
+    def test_numeric_target_must_be_observed(self):
+        from fcm_test.followup import position, confirmed, immediate_report
+        old = {"status": "live_tv", "name": "VOX HD", "number": 8, "programme": {"title": "Old"}}
+        new = {"status": "live_tv", "name": "kabel eins HD", "number": 6}
+        baseline = position(old)
+        self.assertFalse(confirmed(old, baseline, 6))
+        self.assertFalse(confirmed({"status": "busy"}, baseline, 6))
+        self.assertFalse(confirmed({"status": "off"}, baseline, 6))
+        self.assertTrue(confirmed(new, baseline, 6))
+        self.assertTrue(confirmed(new, baseline))
+        self.assertIsNone(immediate_report(old, old))
+        self.assertEqual(immediate_report(old, new), {**new, "programme": None})
+
+    def test_external_power_and_unknown_state(self):
+        from fcm_test.followup import position, confirmed
+        baseline = position({"status": "off"})
+        self.assertFalse(confirmed({"status": "unknown_channel"}, baseline))
+        self.assertTrue(confirmed({"status": "live_tv", "name": "ZDF HD", "number": 2}, baseline))
+
+    def test_refresh_dispatch_is_not_debounced(self):
+        import ast
+        source = (Path(__file__).resolve().parents[1] / "custom_components" /
+                  "firetv_channel_manager" / "sensor.py").read_text()
+        tree = ast.parse(source)
+        method = next(node for node in ast.walk(tree)
+                      if isinstance(node, ast.AsyncFunctionDef) and node.name == "_after_control")
+        attrs = {node.attr for node in ast.walk(method) if isinstance(node, ast.Attribute)}
+        self.assertIn("async_refresh", attrs)
+        self.assertNotIn("async_request_refresh", attrs)
+        method = next(node for node in ast.walk(tree)
+                      if isinstance(node, ast.AsyncFunctionDef) and node.name == "_async_update_data")
+        self.assertLess(source.index("self.async_update_listeners()", source.index("async def _async_update_data")),
+                        source.index("await self.programme_reader.read(report)"))

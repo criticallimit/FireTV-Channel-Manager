@@ -415,5 +415,4 @@ class PlaybackReader:
                     self.metrics["storage_writes"] += 1
                 return mapped_programme(report, rows, list_kind=verified_list_kind(data))
             except (HomeAssistantError, OSError, ValueError):
-                self.recover_history = True
                 raise

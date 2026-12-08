@@ -13,6 +13,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity, DataUpda
 from .playback import PlaybackReader, poll_seconds
 from .programme import CurrentProgrammeReader
 from .device_metadata import refresh_device_info
+from .followup import position, confirmed, immediate_report
 
 DOMAIN = "firetv_channel_manager"
 SCAN_INTERVAL = timedelta(seconds=15)
@@ -23,7 +24,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
     manager = hass.data[DOMAIN][entry.entry_id]
     coordinator = PlaybackCoordinator(hass, entry, manager)
     manager.request_playback_refresh = coordinator.request_after_control
-    entry.async_on_unload(coordinator.cancel_control_refresh)
+    entry.async_on_unload(coordinator.close_control_refresh)
     # A powered-off/unreachable TV must not prevent integration setup.
     await coordinator.async_refresh()
     async_add_entities([
@@ -42,6 +43,8 @@ class PlaybackCoordinator(DataUpdateCoordinator):
         self.entry_id = entry.entry_id
         self.entry = entry
         self._control_refresh_cancel = None
+        self._control_generation = 0
+        self._control_closed = False
         self._metadata_ready = False
         self._metadata_attempt_at = None
         self.reader = PlaybackReader(manager)
@@ -52,6 +55,13 @@ class PlaybackCoordinator(DataUpdateCoordinator):
             report = await self.reader.read()
             self.update_interval = timedelta(seconds=poll_seconds(report))
             self._publish_position(report)
+            # Sender/slot and TV Guide highlight must not wait for EPG or
+            # metadata. Publish only verified observations, never a key press.
+            early = immediate_report(self.data, report)
+            if early is not None:
+                self.data = early
+                self.last_update_success = True
+                self.async_update_listeners()
             programme = await self.programme_reader.read(report)
             if not self._metadata_ready and report.get("status") in ("live_tv", "unknown_channel", "not_live_tv", "not_broadcast"):
                 now = monotonic()
@@ -70,23 +80,54 @@ class PlaybackCoordinator(DataUpdateCoordinator):
             raise UpdateFailed(str(exc)) from exc
 
     @callback
-    def request_after_control(self):
+    def request_after_control(self, expected_number=None):
+        if self._control_closed:
+            return
         self.cancel_control_refresh()
-        self._control_refresh_cancel = async_call_later(
-            self.hass, 1.5, self._after_control)
+        baseline = position(self.manager.playback_report if hasattr(self.manager, "playback_report") else {})
+        self._schedule_control_refresh(self._control_generation, baseline, expected_number, 0, 1.0)
 
     @callback
     def cancel_control_refresh(self):
+        self._control_generation += 1
         if self._control_refresh_cancel is not None:
             self._control_refresh_cancel()
             self._control_refresh_cancel = None
 
     @callback
-    def _after_control(self, _now):
-        self._control_refresh_cancel = None
-        self.entry.async_create_background_task(
-            self.hass, self.async_request_refresh(),
-            name=f"{DOMAIN}_{self.entry_id}_control_refresh")
+    def close_control_refresh(self):
+        self._control_closed = True
+        self.cancel_control_refresh()
+
+    @callback
+    def _schedule_control_refresh(self, generation, baseline, expected_number, attempt, delay):
+        if self._control_closed or generation != self._control_generation:
+            return
+        @callback
+        def fire(_now):
+            if self._control_closed or generation != self._control_generation:
+                return
+            self._control_refresh_cancel = None
+            self.entry.async_create_background_task(
+                self.hass, self._after_control(generation, baseline, expected_number, attempt),
+                name=f"{DOMAIN}_{self.entry_id}_control_refresh")
+        self._control_refresh_cancel = async_call_later(self.hass, delay, fire)
+
+    async def _after_control(self, generation, baseline, expected_number, attempt):
+        if self._control_closed or generation != self._control_generation:
+            return
+        # The public async_refresh method serializes with normal polling,
+        # but bypasses the default 10-second request debounce.
+        if not confirmed(self.manager.playback_report if hasattr(self.manager, "playback_report") else {},
+                         baseline, expected_number):
+            await self.async_refresh()
+        if self._control_closed or generation != self._control_generation:
+            return
+        report = getattr(self.manager, "playback_report", {})
+        # Stop on actual tuner confirmation. A channel can take a few seconds
+        # to settle; make at most two further reads for this control request.
+        if not confirmed(report, baseline, expected_number) and attempt < 2:
+            self._schedule_control_refresh(generation, baseline, expected_number, attempt + 1, 1.5)
 
     def _publish_position(self, report):
         self.manager.playback_report = report
