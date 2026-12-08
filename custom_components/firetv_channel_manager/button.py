@@ -10,6 +10,7 @@ from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.storage import Store
 from .guide_sync import prepare, stage, export_paths, read_verified, compare_exports, diagnose_saved
 from .controls import REMOTE_KEYS, press_remote_key
+from .inventory import read_broadcast_overview, require_verified_sync_groups, verify_broadcast_export
 import hashlib
 import base64
 
@@ -405,8 +406,11 @@ class Manager:
     async def synchronize(self, original=False):
         if await self.power_state() != "on":
             raise HomeAssistantError("Fernseher zuerst einschalten (Wake-on-LAN bleibt separat).")
-        self.notify("1/4 – Aktuelle Senderliste sichern und vorbereiten.")
+        self.notify("1/4 – Broadcast-Senderbestand prüfen und sichern.")
+        overview = await read_broadcast_overview(self)
+        group = require_verified_sync_groups(overview)
         fresh_path, current = await self.export_current()
+        verify_broadcast_export(group, current)
         if original:
             data = await self.store.async_load() or {}
             saved = data.get("native_original") or {}

@@ -281,3 +281,22 @@ class BroadcastOverviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["broadcast_count"], 1049)
         self.assertEqual([call.args[0] for call in manager.select.await_args_list],
                          ["Live-TV", "Sender hinzufügen und verwalten"])
+
+
+    def test_preflight_stops_partial_sync_before_native_writes(self):
+        from fcm_test.inventory import parse_channel_overview, require_verified_sync_groups
+        result = parse_channel_overview(self.overview())
+        self.assertEqual(require_verified_sync_groups(result)["channel_count"], 1049)
+        for xml in (self.overview(cable="350 Sender"), self.overview(boundary=False)):
+            with self.assertRaises(RuntimeError):
+                require_verified_sync_groups(parse_channel_overview(xml))
+
+    def test_export_count_and_native_format_verified(self):
+        from fcm_test.inventory import verify_broadcast_export
+        group = {"label": "HD+", "channel_count": 2}
+        raw = b",1,,a,ZDF HD,DAS1,1\n,2,,b,Das Erste HD,DAS1,1\n"
+        self.assertEqual(verify_broadcast_export(group, raw), 2)
+        for invalid in (raw.splitlines()[0], raw.replace(b",2,,", b",1,,"),
+                        raw.replace(b",DAS1,1", b"")):
+            with self.assertRaises(RuntimeError):
+                verify_broadcast_export(group, invalid)

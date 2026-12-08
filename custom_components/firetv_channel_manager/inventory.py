@@ -106,25 +106,78 @@ def parse_channel_overview(xml, total=None):
             "complete_inventory": False}
 
 
+def configured_broadcast_groups(overview):
+    """Reject partial/ambiguous discovery before any export or import."""
+    if overview.get("scope") != "broadcast_only" or not overview.get("group_overview_complete"):
+        raise HomeAssistantError("Broadcast-Senderbestand nicht vollständig erfasst.")
+    groups = overview.get("groups", [])
+    labels = [g.get("label") for g in groups]
+    if not groups or len(set(labels)) != len(labels):
+        raise HomeAssistantError("Broadcast-Senderlisten nicht eindeutig.")
+    if any(g.get("state") not in ("configured", "empty", "not_configured") for g in groups):
+        raise HomeAssistantError("Unbekannter Zustand einer Broadcast-Senderliste.")
+    active = [g for g in groups if g["state"] == "configured"]
+    if not active:
+        raise HomeAssistantError("Keine eingerichtete Broadcast-Senderliste gefunden.")
+    if any(type(g.get("channel_count")) is not int or g["channel_count"] < 1 for g in active):
+        raise HomeAssistantError("Senderzahl nicht eindeutig.")
+    if sum(g["channel_count"] for g in active) != overview.get("broadcast_count"):
+        raise HomeAssistantError("Broadcast-Gesamtzahl stimmt nicht überein.")
+    return active
+
+
+def require_verified_sync_groups(overview):
+    """Until other native formats are verified, never do a partial sync."""
+    active = configured_broadcast_groups(overview)
+    unsupported = [g["label"] for g in active if g["native_export"] != "verified_hdplus"]
+    if unsupported:
+        raise HomeAssistantError("Vollständige Synchronisierung noch nicht unterstützt: " +
+                                 ", ".join(unsupported) + ". Keine Sender verändert.")
+    if len(active) != 1 or active[0]["label"] != "HD+":
+        raise HomeAssistantError("Senderlisten nicht eindeutig für den verifizierten Import.")
+    return active[0]
+
+
+def verify_broadcast_export(group, raw):
+    """Check that the fresh native export represents the selected group."""
+    import csv
+    import io
+    try:
+        rows = list(csv.reader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True))
+    except (UnicodeError, csv.Error) as exc:
+        raise HomeAssistantError("Nativer Broadcast-Export nicht lesbar.") from exc
+    if len(rows) != group["channel_count"]:
+        raise HomeAssistantError(f"Unvollständiger Export {group['label']}: "
+                                 f"{len(rows)} statt {group['channel_count']} Sender.")
+    if any(len(r) != 7 or not r[1].isdigit() or int(r[1]) < 1 or not r[3] or not r[4]
+           for r in rows):
+        raise HomeAssistantError("Nativer Broadcast-Export hat ein unbekanntes Format.")
+    if len({int(r[1]) for r in rows}) != len(rows):
+        raise HomeAssistantError("Doppelte Programmplätze im Broadcast-Export.")
+    return len(rows)
+
+
+async def read_broadcast_overview(manager):
+    """Caller owns the manager lock. Stop at overview, never select a scan."""
+    if await manager.power_state() != "on":
+        raise HomeAssistantError("Fernseher zuerst einschalten.")
+    await manager.dismiss_screensaver()
+    await manager.command("am start -a android.settings.SETTINGS")
+    await asyncio.sleep(3)
+    await manager.select("Live-TV")
+    total = manage_count(await manager.xml())
+    await manager.select(MANAGE)
+    for _ in range(5):
+        try:
+            return parse_channel_overview(await manager.xml(), total)
+        except HomeAssistantError:
+            await asyncio.sleep(1)
+    raise HomeAssistantError("Übersicht der Senderverwaltung konnte nicht gelesen werden.")
+
+
 async def inspect_channel_overview(manager):
-    """Use the proven Settings route; stop at overview, no source selection."""
     if manager.lock.locked():
         raise HomeAssistantError("Senderverwaltung läuft bereits.")
     async with manager.lock:
         manager.cancel = False
-        if await manager.power_state() != "on":
-            raise HomeAssistantError("Fernseher zuerst einschalten.")
-        await manager.dismiss_screensaver()
-        await manager.command("am start -a android.settings.SETTINGS")
-        await asyncio.sleep(3)
-        await manager.select("Live-TV")
-        total = manage_count(await manager.xml())
-        await manager.select(MANAGE)
-        for _ in range(5):
-            try:
-                return parse_channel_overview(await manager.xml(), total)
-            except HomeAssistantError:
-                await asyncio.sleep(1)
-        raise HomeAssistantError("Übersicht der Senderverwaltung konnte nicht gelesen werden.")
-
-
+        return await read_broadcast_overview(manager)

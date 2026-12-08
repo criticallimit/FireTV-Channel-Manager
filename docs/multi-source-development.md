@@ -12,3 +12,12 @@ formats and cross-group numbering are not verified; do not enable writes or
 claim full backup coverage until real native export samples and fresh-export
 verification exist. No new dashboard entities or polling. The read-only
 diagnostic reports broadcast groups and explicit unknown capabilities.
+
+## Synchronization preflight
+
+Before any staging or import, discover all configured broadcast groups and
+reject incomplete overview counts or unverified group formats. The fresh
+HD+ export must match the discovered group count and native record layout.
+For now synchronization only runs when HD+ is the sole configured group;
+never report a partial HD+ import as a complete broadcast synchronization.
+The existing stable HD+ release is unchanged. This branch is not released.
