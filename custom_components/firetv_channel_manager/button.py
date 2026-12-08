@@ -12,7 +12,8 @@ from .guide_sync import prepare, stage, export_paths, read_verified, compare_exp
 from .controls import REMOTE_KEYS, press_remote_key
 from .broadcast_plan import save_broadcast_preview, plan_broadcast_restore
 from .inventory import (read_broadcast_overview, require_verified_sync_groups,
-                        verify_broadcast_export, configured_broadcast_groups, backup_broadcast_groups)
+                        verify_broadcast_export, configured_broadcast_groups, backup_broadcast_groups,
+                        broadcast_diagnostic)
 import hashlib
 import base64
 
@@ -312,7 +313,9 @@ class Manager:
         data = await self.store.async_load() or {}
         original = data.get("native_original") or {}
         staged = data.get("staged") or {}
-        self.notify("Original: " + original.get("name", "nicht vorhanden") + "\nSoll-Datei: " + staged.get("path", "nicht vorhanden") + "\n\n" + csv_text + "\n\n" + self.trace_text(data.get("import_trace")))
+        broadcast = broadcast_diagnostic(data)
+        legacy = "Original: " + original.get("name", "nicht vorhanden") + "\nSoll-Datei: " + staged.get("path", "nicht vorhanden") + "\n\n" + csv_text + "\n\n" + self.trace_text(data.get("import_trace"))
+        self.notify((broadcast + "\n\n" if broadcast else "") + legacy)
 
     async def open_import(self):
         data = await self.store.async_load() or {}

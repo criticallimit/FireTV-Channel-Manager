@@ -58,3 +58,12 @@ every native field except the programme number, verifies checksums, and
 reports missing or changed records per group. No writes are authorized by
 this local plan. Original archives remain unchanged. Actual device import
 behavior and programme number semantics remain the release blocker.
+
+## Existing diagnosis button
+
+Display the newest capture attempt and verified count, actual export filename,
+recognized format, per-group errors and import capability. Invalidate previous
+multi-group plans when a new capture starts. No new entities are introduced.
+External reference: https://hdtvpolska.com/forum/topic/85193-problem-z-eksportemimportem-kana%C5%82%C3%B3w-trybem-hotelowymserwisowym-w-tv-48z90be6-panasonic-fire-tv/
+Panasonic Fire TV DVB-C user report (14 November 2025) uses a different
+Cable_Channel_List_Sorting_01.txt export; no Xiaomi DVB-C layout is inferred.

@@ -413,3 +413,20 @@ class BroadcastOverviewTests(unittest.IsolatedAsyncioTestCase):
         current["groups"][0] = group("HD+", sat, 1)
         current["groups"][1] = group("Kabelsender", dvbt, 1)
         self.assertFalse(plan_broadcast_restore(original, current)["same_inventory"])
+
+
+    def test_broadcast_diagnostic_does_not_hide_partial_latest_attempt(self):
+        from fcm_test.inventory import broadcast_diagnostic
+        data = {"broadcast_original": {"complete": True},
+                "broadcast_latest_attempt": {"complete": False, "expected_count": 3,
+                    "groups": [{"label": "HD+", "expected_count": 2, "verified_count": 2,
+                                "format": "native_csv7", "import_verified": True},
+                               {"label": "Kabelsender", "expected_count": 1, "verified_count": None,
+                                "error": "Kein nativer Senderexport sichtbar."}]}}
+        report = broadcast_diagnostic(data)
+        self.assertIn("Vollständige Sicherung: Nein", report)
+        self.assertIn("Originalsicherung vorhanden: Ja", report)
+        self.assertIn("Geprüfte Sender: 2 / 3", report)
+        self.assertIn("Kabelsender: ungeprüft / 1", report)
+        self.assertIn("Kein nativer Senderexport sichtbar.", report)
+        self.assertEqual(broadcast_diagnostic({}), "")

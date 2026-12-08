@@ -238,6 +238,9 @@ async def backup_broadcast_groups(manager, overview):
                                        for e in archive["groups"]))
         data = await manager.store.async_load() or {}
         data["broadcast_latest_attempt"] = archive
+        # A previous plan must not appear current after a new capture.
+        data.pop("broadcast_preview", None)
+        data.pop("broadcast_restore_preview", None)
         if archive["complete"]:
             data["broadcast_latest"] = archive
             if not data.get("broadcast_original"):
@@ -246,3 +249,34 @@ async def backup_broadcast_groups(manager, overview):
         if manager.cancel:
             raise HomeAssistantError("Sicherung abgebrochen.")
     return archive
+
+
+def broadcast_diagnostic(data):
+    """Report the latest attempt, not a stale successful archive."""
+    attempt = data.get("broadcast_latest_attempt")
+    if not attempt:
+        return ""
+    original = data.get("broadcast_original") or {}
+    lines = ["Broadcast-Diagnose (lokal gespeichert)",
+             "Letzte Erfassung: " + attempt.get("created", "unbekannt"),
+             "Vollständige Sicherung: " + ("Ja" if attempt.get("complete") else "Nein"),
+             "Originalsicherung vorhanden: " + ("Ja" if original.get("complete") else "Nein")]
+    verified = sum(e.get("verified_count") or 0 for e in attempt.get("groups", []))
+    lines.append(f"Geprüfte Sender: {verified} / {attempt.get('expected_count', '?')}")
+    for entry in attempt.get("groups", []):
+        count = entry.get("verified_count")
+        lines.append(f"{entry['label']}: {count if count is not None else 'ungeprüft'} / "
+                     f"{entry['expected_count']}, Format: {entry.get('format', 'unbekannt')}, "
+                     "Import: " + ("verifiziert" if entry.get("import_verified") else "nicht verifiziert"))
+        if entry.get("path"):
+            lines.append("Exportdatei: " + entry["path"])
+        if entry.get("error"):
+            lines.append("Fehler: " + entry["error"])
+    preview = data.get("broadcast_preview")
+    if preview:
+        lines.append(f"TV Guide: {preview['matched']} / {preview['requested']} zugeordnet; "
+                     f"{len(preview['duplicate_slots'])} doppelte Programmplätze.")
+    restore = data.get("broadcast_restore_preview")
+    if restore:
+        lines.append("Originalbestand identisch: " + ("Ja" if restore["same_inventory"] else "Nein"))
+    return "\n".join(lines)
