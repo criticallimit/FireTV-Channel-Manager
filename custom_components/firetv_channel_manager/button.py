@@ -60,7 +60,7 @@ class Manager:
         self.cancel = False
 
     def notify(self, message):
-        persistent_notification.async_create(self.hass, message, title="Fire TV Channel Manager", notification_id=self.notification_id)
+        persistent_notification.async_create(self.hass, message, title="Smart TV Manager for Amazon Fire TV", notification_id=self.notification_id)
 
     async def command(self, command):
         if self.transport is not None:
@@ -543,7 +543,7 @@ class ManagerButton(ButtonEntity):
         self.manager, self.kind = manager, kind
         self._attr_unique_id = f"{entry.entry_id}_{kind}"
         self._attr_name = {"backup": "HD+ Senderliste sichern", "cancel": "Sicherung abbrechen", "status": "Sicherungsstatus anzeigen", "guide": "TV Guide abgleichen und Original-CSV sichern", "transfer": "TV Guide synchronisieren", "original": "Originalsenderliste wiederherstellen", "import": "Nativen Senderimport öffnen", "verify": "TV-Senderreihenfolge überprüfen", "diagnose_csv": "Diagnose anzeigen"}[kind]
-        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Fire TV Channel Manager", manufacturer="Fire TV", model="HD+ Senderverwaltung")
+        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Smart TV Manager for Amazon Fire TV", manufacturer="Fire TV", model="Fire TV Smart TV")
     async def async_press(self):
         m = self.manager
         if self.kind == "cancel":
@@ -577,7 +577,7 @@ class RemoteButton(ButtonEntity):
         self.manager, self.kind = manager, kind
         _, self._attr_name, self._attr_icon = REMOTE_KEYS[kind]
         self._attr_unique_id = f"{entry.entry_id}_remote_{kind}"
-        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Fire TV Channel Manager", manufacturer="Fire TV", model="HD+ Senderverwaltung")
+        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Smart TV Manager for Amazon Fire TV", manufacturer="Fire TV", model="Fire TV Smart TV")
 
     async def async_press(self):
         await press_remote_key(self.manager, self.kind)

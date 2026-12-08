@@ -29,3 +29,8 @@ optional host selector identifies standalone devices for service calls.
 ## Beta 6
 
 Package the standalone branch as a separate prerelease after all existing release checks and actual adb-shell library tests pass. Retain Beta 5 for rollback until the first physical device validation. Do not remove the existing ADB or Wake-on-LAN integrations until direct connection, power commands and TV Guide tuning have been tested. Legacy entries still use their existing adapter until reconfiguration.
+
+## Public name
+
+Smart TV Manager for Amazon Fire TV (beta 7). The repository slug, integration domain,
+entity unique IDs and storage keys remain unchanged for compatibility.

@@ -55,7 +55,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain="firetv_channel_manager"):
                     else:
                         await self.async_set_unique_id("mac:" + mac if mac else "ip:" + host)
                         self._abort_if_unique_id_configured()
-                        return self.async_create_entry(title="Fire TV Channel Manager", data=info)
+                        return self.async_create_entry(title="Smart TV Manager for Amazon Fire TV", data=info)
         default = (user_input or {}).get("host", "")
         if entry is not None and not default:
             default = self._entry_host(entry)

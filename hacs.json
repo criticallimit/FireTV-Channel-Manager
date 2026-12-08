@@ -1,5 +1,5 @@
 {
-  "name": "Fire TV Channel Manager",
+  "name": "Smart TV Manager for Amazon Fire TV",
   "homeassistant": "2026.11.0",
   "zip_release": true,
   "filename": "firetv_channel_manager.zip"

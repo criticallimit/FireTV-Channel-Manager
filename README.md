@@ -1,0 +1,39 @@
+# Smart TV Manager for Amazon Fire TV
+
+An independent Home Assistant integration for televisions with **Fire TV built in** and a digital broadcast tuner (DVB-S/S2, DVB-C or DVB-T/T2). Designed for smart TVs, not Fire TV Sticks or Cubes.
+
+## Features
+
+- Local TV control: power, volume, mute, Live TV and programme selection.
+- Built-in Android Debug Bridge (ADB) and Wake-on-LAN in the standalone beta.
+- Backup and restore of native broadcast channel lists.
+- Optional synchronization and direct channel selection with [TV Guide](https://github.com/criticallimit/HA-TV-Guide).
+
+## Installation and quick setup
+
+1. In HACS, add [this repository](https://github.com/criticallimit/FireTV-Channel-Manager) as a custom repository of type **Integration**, if it is not already listed.
+2. Download the integration. Select the latest prerelease (0.2.0 beta series) for standalone IP setup. Restart Home Assistant.
+3. On your television, enable ADB debugging in Developer Options. Keep the TV on during setup.
+4. In Home Assistant, go to **Settings → Devices & services → Add integration** and search for **Smart TV Manager for Amazon Fire TV** (older versions: Fire TV Channel Manager).
+5. Enter the TV's local IPv4 address and approve the ADB authorization request on the TV if prompted.
+
+The standalone version establishes its own authenticated local ADB connection, attempts to discover the MAC address and sends Wake-on-LAN packets directly. No separate Android Debug Bridge or Wake-on-LAN integration is required for new standalone setups. Network standby and wake support depend on the TV and network. Keep the ADB port on your trusted local network; do not expose it to the internet.
+
+**Upgrading an existing installation:** use **Reconfigure** on the existing integration entry rather than deleting it. Confirm the TV's IP address. Disable the separate ADB integration if it conflicts with the direct connection. Keep existing integrations until power and channel control have been tested. Existing entry IDs and backups are retained.
+
+## TV Guide
+
+Install [HA TV Guide](https://github.com/criticallimit/HA-TV-Guide) separately if you want programme listings and channel-logo control.
+
+1. Configure your personal channel list and order in TV Guide.
+2. Open the Smart TV Manager device in Home Assistant and press **TV Guide synchronisieren** (Sync TV Guide).
+3. The manager exports the native channel list, saves the original, prepares the new order, imports it and checks a fresh export on supported configurations.
+4. With TV Guide 1.3.9 or later, click a channel logo to send its programme number to the TV while Live TV is open.
+
+The original list can be restored using **Originalsenderliste wiederherstellen**. Synchronization and restore are explicit actions, not periodic background jobs.
+
+## Compatibility and status
+
+HD+ satellite export/import has been verified on a Xiaomi Fire TV television. Cable and terrestrial support is experimental and depends on compatible native export/import formats. Simultaneous multi-source import is not enabled; combined sorting is a local preview. Standalone ADB and Wake-on-LAN have automated tests but still require real-device validation. The stable 0.1.25 release uses the older separate ADB setup.
+
+This is an unofficial community project, not affiliated with or endorsed by Amazon. Fire TV and Amazon are trademarks of their respective owners.

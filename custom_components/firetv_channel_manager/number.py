@@ -25,7 +25,7 @@ class ProgrammeNumber(NumberEntity):
     def __init__(self, entry, manager):
         self.manager = manager
         self._attr_unique_id = f"{entry.entry_id}_programme_number"
-        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Fire TV Channel Manager", manufacturer="Fire TV", model="HD+ Senderverwaltung")
+        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Smart TV Manager for Amazon Fire TV", manufacturer="Fire TV", model="Fire TV Smart TV")
         self._attr_native_value = 1
         self._attr_native_min_value = 1
         self._attr_native_max_value = 1

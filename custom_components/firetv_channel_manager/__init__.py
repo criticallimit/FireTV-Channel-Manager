@@ -64,6 +64,8 @@ async def async_setup_entry(hass, entry):
         if (item.platform == DOMAIN and item.domain in ("text", "select")
                 and item.unique_id == f"{entry.entry_id}_programme_number"):
             registry.async_remove(item.entity_id)
+    if entry.title == "Fire TV Channel Manager":
+        hass.config_entries.async_update_entry(entry, title="Smart TV Manager for Amazon Fire TV")
     _register_tune_service(hass)
     return True
 
