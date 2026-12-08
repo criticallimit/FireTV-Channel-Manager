@@ -1049,3 +1049,25 @@ class DeviceMetadataTests(unittest.IsolatedAsyncioTestCase):
             async with manager.lock:
                 self.assertFalse(await refresh_device_info(manager, "entry"))
             manager.command.assert_awaited_once()
+
+
+class RetailDeviceMetadataTests(unittest.TestCase):
+    def test_xiaomi_build_family_and_clean_firmware(self):
+        from fcm_test.device_metadata import parse_device_info, read_properties
+        raw = ("manufacturer=Amazon\nmodel=AFTBR92D74\nvendor_manufacturer=MediaTek\n"
+               "vendor_model=MT9026\nfire_os=Fire OS 8.1.8.6 (RS8186/3976)\n"
+               "build=0033085687940\n")
+        self.assertEqual(parse_device_info(raw), {"manufacturer":"Xiaomi",
+            "model":"TV 4K HDR (2026)", "sw_version":"Fire OS 8.1.8.6 (RS8186/3976)"})
+        self.assertEqual(read_properties(raw)["model"], "AFTBR92D74")
+        self.assertEqual(read_properties(raw)["build"], "0033085687940")
+        self.assertEqual(parse_device_info(raw + "odm_model=L75MB-FPEU\n")["model"], "L75MB-FPEU")
+
+    def test_generic_and_unknown_devices_not_hardcoded_to_xiaomi(self):
+        from fcm_test.device_metadata import parse_device_info
+        result = parse_device_info("manufacturer=Amazon\nmodel=AFTTEST\nvendor_manufacturer=TCL\n"
+                                   "vendor_model=55C645\nfire_os=8.1.8.6\nbuild=12345678901\n")
+        self.assertEqual(result, {"manufacturer":"TCL", "model":"55C645", "sw_version":"Fire OS 8.1.8.6"})
+        result = parse_device_info("manufacturer=Amazon\nmodel=AFTUNKNOWN\nfire_os=8.1.8.6\n")
+        self.assertEqual(result["manufacturer"], "Amazon")
+        self.assertEqual(result["model"], "AFTUNKNOWN")

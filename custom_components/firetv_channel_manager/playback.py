@@ -48,7 +48,8 @@ async def inspect_playback(manager):
         return {**report, "production_sample": production,
                 "active_session": session, "session_status": status,
                 "saved_session": cached, "saved_session_matches": restored,
-                "parsed_result": mapped_programme(observed, rows, list_kind=verified_list_kind(data))}
+                "parsed_result": mapped_programme(observed, rows, list_kind=verified_list_kind(data)),
+                "device_properties": getattr(manager, "device_metadata_diagnostics", {})}
 
 
 # Do not read the entire log on every poll. Restrict to the known tuner tag,
