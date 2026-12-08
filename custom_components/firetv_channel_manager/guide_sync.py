@@ -305,7 +305,7 @@ async def export_paths(manager, all_broadcast=False):
     result = await manager.command("ls -1 " + shlex.quote(folder) + " && echo LIST_OK")
     if "LIST_OK" not in result.splitlines():
         raise HomeAssistantError("Datenträger konnte nicht gelesen werden.")
-    pattern = r"[^/\\\x00-\x1f]+\.csv" if all_broadcast else r"HD\+_channel_order_\d{14}\.csv"
+    pattern = r"[^/\\\x00-\x1f]+\.(?:csv|txt)" if all_broadcast else r"HD\+_channel_order_\d{14}\.csv"
     return {folder + "/" + n.strip() for n in result.splitlines() if re.fullmatch(pattern, n.strip(), re.I if all_broadcast else 0)}
 
 async def read_verified(manager, path):

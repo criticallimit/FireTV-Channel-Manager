@@ -355,3 +355,37 @@ class BroadcastOverviewTests(unittest.IsolatedAsyncioTestCase):
         archive["groups"][1]["sha256"] = "bad"
         with self.assertRaises(RuntimeError):
             plan_broadcast(archive, guide)
+
+
+    def test_documented_terrestrial_txt_format(self):
+        from fcm_test.inventory import parse_broadcast_export
+        from fcm_test.broadcast_plan import plan_broadcast
+        raw = ("40;n-tv HD;8468-16385-16900\r\n"
+               "44;NITRO HD;8468-16385-16901\r\n").encode()
+        group = {"label": "Terrestrische Sender", "channel_count": 2}
+        format_id, records = parse_broadcast_export(group, raw)
+        self.assertEqual(format_id, "native_txt3")
+        self.assertEqual(records[0], {"number": 40, "native_id": "8468-16385-16900", "name": "n-tv HD"})
+        archive = {"complete": True, "expected_count": 2, "groups": [
+            {"label": group["label"], "base64": base64.b64encode(raw).decode(),
+             "sha256": hashlib.sha256(raw).hexdigest(), "expected_count": 2, "format": format_id}]}
+        report = plan_broadcast(archive, [{"id": "ntv", "name": "n-tv"}])
+        self.assertEqual(report["matched"], 1)
+        self.assertFalse(report["import_ready"])
+        for invalid in (raw.replace(b"44;", b"40;"), raw.replace(b"8468-16385-16900", b"unknown")):
+            with self.assertRaises(RuntimeError):
+                parse_broadcast_export(group, invalid)
+        with self.assertRaises(RuntimeError):
+            parse_broadcast_export({"label": "HD+", "channel_count": 2}, raw)
+
+    async def test_native_export_discovery_includes_txt(self):
+        from unittest.mock import AsyncMock
+        from fcm_test.guide_sync import export_paths
+        volume = "public:8,1 mounted FBEB-1A16"
+        listing = "HD+_channel_order_20261208100000.csv\nTerrestrischeSender_channel_order_20231215194240.txt\nfoo.zip\nLIST_OK"
+        manager = types.SimpleNamespace(command=AsyncMock(side_effect=[volume, listing]))
+        paths = await export_paths(manager, all_broadcast=True)
+        self.assertEqual(len(paths), 2)
+        self.assertTrue(any(p.endswith(".txt") for p in paths))
+        manager.command = AsyncMock(side_effect=[volume, listing])
+        self.assertEqual(len(await export_paths(manager)), 1)

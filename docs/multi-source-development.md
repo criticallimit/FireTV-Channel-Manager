@@ -39,3 +39,13 @@ catalog. Provider context remains internal; ambiguous same-quality channels
 are not selected arbitrarily. Cross-group duplicate programme numbers are
 reported, never silently renumbered. A preview is not an import candidate;
 no multi-group native writes are enabled without hardware verification.
+
+## External native terrestrial export evidence
+
+ComputerBase forum, 15 December 2023, Xiaomi F2 Smart Fire TV:
+https://www.computerbase.de/forum/threads/xiaomi-f2-smart-fire-senderliste-ex-und-importieren-und-bearbeiten.2174879/
+Reported filename TerrestrischeSender_channel_order_20231215194240.txt,
+semicolon-separated number;name;DVB triplet. Implement read-only recognition
+and TXT discovery, preserve raw bytes. The sample is a public user report,
+not a verified import on the current Xiaomi model. Cable format remains
+unknown; do not activate unverified native imports.

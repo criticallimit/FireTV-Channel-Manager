@@ -138,23 +138,44 @@ def require_verified_sync_groups(overview):
     return active[0]
 
 
-def verify_broadcast_export(group, raw):
-    """Check that the fresh native export represents the selected group."""
+def parse_broadcast_export(group, raw):
+    """Recognize native layouts, not assumed import compatibility.
+
+    Seven-column comma CSV verified on HD+; three-column semicolon TXT
+    reported for Xiaomi F2 terrestrial lists. Cable remains unverified.
+    """
     import csv
     import io
     try:
-        rows = list(csv.reader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True))
+        text = raw.decode("utf-8-sig")
+        comma = list(csv.reader(io.StringIO(text, newline=""), strict=True))
+        semicolon = list(csv.reader(io.StringIO(text, newline=""), delimiter=";", strict=True))
     except (UnicodeError, csv.Error) as exc:
         raise HomeAssistantError("Nativer Broadcast-Export nicht lesbar.") from exc
-    if len(rows) != group["channel_count"]:
-        raise HomeAssistantError(f"Unvollständiger Export {group['label']}: "
-                                 f"{len(rows)} statt {group['channel_count']} Sender.")
-    if any(len(r) != 7 or not r[1].isdigit() or int(r[1]) < 1 or not r[3] or not r[4]
-           for r in rows):
+
+    if comma and all(len(r) == 7 and r[1].isdigit() and int(r[1]) > 0 and r[3] and r[4] for r in comma):
+        format_id = "native_csv7"
+        records = [{"number": int(r[1]), "native_id": r[3], "name": r[4]} for r in comma]
+    elif semicolon and all(len(r) == 3 and r[0].strip().isdigit() and int(r[0].strip()) > 0
+                          and r[1].strip() and re.fullmatch(r"\d+-\d+-\d+", r[2].strip())
+                          for r in semicolon):
+        format_id = "native_txt3"
+        records = [{"number": int(r[0].strip()), "native_id": r[2].strip(),
+                    "name": r[1].strip()} for r in semicolon]
+    else:
         raise HomeAssistantError("Nativer Broadcast-Export hat ein unbekanntes Format.")
-    if len({int(r[1]) for r in rows}) != len(rows):
+    if group["label"] == "HD+" and format_id != "native_csv7":
+        raise HomeAssistantError("HD+-Export entspricht nicht dem verifizierten Format.")
+    if len(records) != group["channel_count"]:
+        raise HomeAssistantError(f"Unvollständiger Export {group['label']}: "
+                                 f"{len(records)} statt {group['channel_count']} Sender.")
+    if len({r["number"] for r in records}) != len(records):
         raise HomeAssistantError("Doppelte Programmplätze im Broadcast-Export.")
-    return len(rows)
+    return format_id, records
+
+
+def verify_broadcast_export(group, raw):
+    return len(parse_broadcast_export(group, raw)[1])
 
 
 async def read_broadcast_overview(manager):
@@ -207,7 +228,9 @@ async def backup_broadcast_groups(manager, overview):
             path, raw = await manager.export_current(group=group)
             entry.update(path=path, sha256=hashlib.sha256(raw).hexdigest(),
                          base64=base64.b64encode(raw).decode("ascii"))
-            entry["verified_count"] = verify_broadcast_export(group, raw)
+            format_id, records = parse_broadcast_export(group, raw)
+            entry["format"] = format_id
+            entry["verified_count"] = len(records)
         except HomeAssistantError as exc:
             entry["error"] = str(exc)
         archive["complete"] = (len(archive["groups"]) == len(active)

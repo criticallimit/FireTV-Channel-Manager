@@ -1,12 +1,10 @@
 """Read-only common DVB catalog and TV Guide preview; no native writes."""
 import base64
-import csv
 import hashlib
-import io
 from collections import Counter, defaultdict
 from homeassistant.exceptions import HomeAssistantError
 from .guide_sync import station_key, quality
-from .inventory import verify_broadcast_export
+from .inventory import parse_broadcast_export
 
 
 def broadcast_catalog(archive):
@@ -25,10 +23,11 @@ def broadcast_catalog(archive):
             raise HomeAssistantError("Broadcast-Sicherung nicht lesbar.") from exc
         if hashlib.sha256(raw).hexdigest() != group.get("sha256"):
             raise HomeAssistantError("Broadcast-Sicherung: Prüfsumme falsch.")
-        verify_broadcast_export({"label": label, "channel_count": group["expected_count"]}, raw)
-        for row in csv.reader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True):
-            records.append({"group": label, "number": int(row[1]),
-                            "native_id": row[3], "name": row[4]})
+        format_id, parsed = parse_broadcast_export(
+            {"label": label, "channel_count": group["expected_count"]}, raw)
+        if group.get("format") and group["format"] != format_id:
+            raise HomeAssistantError("Gespeichertes Broadcast-Format stimmt nicht überein.")
+        records.extend({"group": label, **row} for row in parsed)
     if len(records) != archive.get("expected_count"):
         raise HomeAssistantError("Broadcast-Gesamtbestand unvollständig.")
     return records
