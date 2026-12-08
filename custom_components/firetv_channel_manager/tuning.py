@@ -33,7 +33,7 @@ def resolve_guide_id(payload, channel_id):
     return matches[0]
 
 
-def resolve_channel(data, guide_channel):
+def verified_rows(data):
     verification = data.get("last_verification") or {}
     staged = data.get("staged") or {}
     if not verification.get("verified") or verification.get("expected_sha256") != staged.get("sha256"):
@@ -49,6 +49,15 @@ def resolve_channel(data, guide_channel):
         rows = list(csv.reader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True))
     except (KeyError, ValueError, csv.Error) as exc:
         raise HomeAssistantError("Verifizierte Senderliste ungültig.") from exc
+    if not rows or any(len(row) != 7 or not row[1].isdigit() or int(row[1]) < 1 or not row[3] or not row[4] for row in rows):
+        raise HomeAssistantError("Verifizierte Senderliste ungültig.")
+    if len({int(row[1]) for row in rows}) != len(rows):
+        raise HomeAssistantError("Verifizierte Senderliste enthält doppelte Programmplätze.")
+    return rows
+
+
+def resolve_channel(data, guide_channel):
+    rows = verified_rows(data)
     chosen, _, _ = build_preview(rows, [guide_channel])
     if len(chosen) != 1:
         raise HomeAssistantError("Sender ist in der verifizierten TV-Liste nicht zugeordnet.")
@@ -79,31 +88,50 @@ async def tune_channel(manager, channel_id):
         )
         guide_channel = resolve_guide_id(payload, channel_id)
         number, name = resolve_channel(data, guide_channel)
-        if await manager.power_state() != "on":
-            raise HomeAssistantError("Fernseher zuerst einschalten.")
-        activity = await manager.command("dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity'")
-        if not re.search(r"com\.amazon\.tv\.livetv/\.TvChannelsPlayerActivity(?:Alias)?\b", activity):
-            raise HomeAssistantError("Bitte zuerst Live-TV öffnen. Kein Tastendruck gesendet.")
-        marker = "FCM_" + uuid.uuid4().hex
-        # A unique log boundary excludes stale tuner events even for repeated requests.
-        result = await manager.command("log -t FireTVChannelManager " + marker + " && { " + numeric_command(number) + "; } && echo SENT")
-        if "SENT" not in result.splitlines():
-            raise HomeAssistantError("Senderbefehl konnte nicht bestätigt werden.")
-        command = (
-            "logcat -d -v brief -s FireTVChannelManager:I tvsdk_HbbTvTisSession:I "
-            "| awk '/" + marker + "/ { seen=1; print \"MARKER_OK\"; next } "
-            "seen && /tuneToChannel;.*display_name=/ { print }' "
-            "| sed -nE 's/.*display_name=(.*) display_number=([0-9]+).*/\\2\t\\1/p; /^MARKER_OK$/p'"
-        )
-        observed = None
-        for _ in range(5):
-            if manager.cancel:
-                raise HomeAssistantError("Senderwahl abgebrochen.")
-            await asyncio.sleep(2)
-            raw = await manager.command(command)
-            if "MARKER_OK" in raw.splitlines():
-                observed = parse_tuner_log(raw)
-                if observed and observed[0] == number and normalized(observed[1]) == normalized(name):
-                    return {"confirmed": True, "channel_id": channel_id, "number": number, "name": name}
-        detail = f" Tuner meldet {observed[0]} – {observed[1]}." if observed else ""
-        raise HomeAssistantError(f"Senderbefehl {number} – {name} gesendet, aber nicht verifiziert." + detail)
+        return await tune_verified(manager, number, name, channel_id)
+
+
+async def tune_number(manager, number):
+    """Direct programme number, validated against the last verified export."""
+    numeric_command(number)
+    if manager.lock.locked():
+        raise HomeAssistantError("Senderverwaltung läuft bereits.")
+    async with manager.lock:
+        manager.cancel = False
+        rows = verified_rows(await manager.store.async_load() or {})
+        matches = [row for row in rows if int(row[1]) == number]
+        if len(matches) != 1:
+            raise HomeAssistantError("Programmplatz nicht in der verifizierten Senderliste.")
+        return await tune_verified(manager, number, matches[0][4], None)
+
+
+async def tune_verified(manager, number, name, channel_id):
+    """Shared tune implementation; caller holds the manager lock."""
+    if await manager.power_state() != "on":
+        raise HomeAssistantError("Fernseher zuerst einschalten.")
+    activity = await manager.command("dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity'")
+    if not re.search(r"com\.amazon\.tv\.livetv/\.TvChannelsPlayerActivity(?:Alias)?\b", activity):
+        raise HomeAssistantError("Bitte zuerst Live-TV öffnen. Kein Tastendruck gesendet.")
+    marker = "FCM_" + uuid.uuid4().hex
+    # A unique log boundary excludes stale tuner events even for repeated requests.
+    result = await manager.command("log -t FireTVChannelManager " + marker + " && { " + numeric_command(number) + "; } && echo SENT")
+    if "SENT" not in result.splitlines():
+        raise HomeAssistantError("Senderbefehl konnte nicht bestätigt werden.")
+    command = (
+        "logcat -d -v brief -s FireTVChannelManager:I tvsdk_HbbTvTisSession:I "
+        "| awk '/" + marker + "/ { seen=1; print \"MARKER_OK\"; next } "
+        "seen && /tuneToChannel;.*display_name=/ { print }' "
+        "| sed -nE 's/.*display_name=(.*) display_number=([0-9]+).*/\\2\t\\1/p; /^MARKER_OK$/p'"
+    )
+    observed = None
+    for _ in range(5):
+        if manager.cancel:
+            raise HomeAssistantError("Senderwahl abgebrochen.")
+        await asyncio.sleep(2)
+        raw = await manager.command(command)
+        if "MARKER_OK" in raw.splitlines():
+            observed = parse_tuner_log(raw)
+            if observed and observed[0] == number and normalized(observed[1]) == normalized(name):
+                return {"confirmed": True, "channel_id": channel_id, "number": number, "name": name}
+    detail = f" Tuner meldet {observed[0]} – {observed[1]}." if observed else ""
+    raise HomeAssistantError(f"Senderbefehl {number} – {name} gesendet, aber nicht verifiziert." + detail)

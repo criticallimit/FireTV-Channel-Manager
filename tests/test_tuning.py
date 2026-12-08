@@ -16,7 +16,7 @@ ha_exc.HomeAssistantError = RuntimeError
 sys.modules["homeassistant"] = ha
 sys.modules["homeassistant.exceptions"] = ha_exc
 
-from fcm_test.tuning import resolve_channel, numeric_command, parse_tuner_log, resolve_guide_id
+from fcm_test.tuning import resolve_channel, numeric_command, parse_tuner_log, resolve_guide_id, verified_rows, tune_number
 
 
 class TuningTests(unittest.TestCase):
@@ -98,3 +98,46 @@ class TuningTests(unittest.TestCase):
         for channel_id in ("zdf", "de:zdf", "unknown", "at:zdf"):
             with self.assertRaises(RuntimeError):
                 resolve_guide_id(payload, channel_id)
+
+
+class RemoteControlTests(unittest.IsolatedAsyncioTestCase):
+    async def test_keys_and_lock(self):
+        import asyncio
+        from fcm_test.controls import REMOTE_KEYS, press_remote_key
+        class Manager:
+            def __init__(self):
+                self.lock = asyncio.Lock()
+                self.power = "on"
+                self.commands = []
+            async def power_state(self):
+                return self.power
+            async def command(self, command):
+                self.commands.append(command)
+                return "SENT"
+        manager = Manager()
+        for kind, (code, _, _) in REMOTE_KEYS.items():
+            await press_remote_key(manager, kind)
+            self.assertEqual(manager.commands[-1], f"input keyevent {code} && echo SENT")
+        self.assertEqual(len(manager.commands), 6)
+        async with manager.lock:
+            with self.assertRaises(RuntimeError):
+                await press_remote_key(manager, "channel_up")
+        manager.power = "off"
+        with self.assertRaises(RuntimeError):
+            await press_remote_key(manager, "volume_up")
+        with self.assertRaises(RuntimeError):
+            await press_remote_key(manager, "unknown")
+        self.assertEqual(len(manager.commands), 6)
+
+    async def test_programme_slot_selection(self):
+        import asyncio
+        from unittest.mock import AsyncMock, patch
+        manager = types.SimpleNamespace(lock=asyncio.Lock(), cancel=False,
+            store=types.SimpleNamespace(async_load=AsyncMock(return_value=TuningTests().data())))
+        with patch("fcm_test.tuning.tune_verified", new_callable=AsyncMock) as tune:
+            tune.return_value = {"number": 12, "confirmed": True}
+            self.assertEqual((await tune_number(manager, 12))["number"], 12)
+            tune.assert_awaited_once_with(manager, 12, "WDR HD Duisburg", None)
+            with self.assertRaises(RuntimeError):
+                await tune_number(manager, 13)
+            tune.assert_awaited_once()

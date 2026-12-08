@@ -9,6 +9,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.storage import Store
 from .guide_sync import prepare, stage, export_paths, read_verified, compare_exports, diagnose_saved
+from .controls import REMOTE_KEYS, press_remote_key
 import hashlib
 import base64
 
@@ -429,6 +430,7 @@ class Manager:
 async def async_setup_entry(hass, entry, async_add_entities):
     manager = hass.data[DOMAIN][entry.entry_id]
     async_add_entities([ManagerButton(entry, manager, kind) for kind in ("cancel", "transfer", "original", "diagnose_csv")])
+    async_add_entities([RemoteButton(entry, manager, kind) for kind in REMOTE_KEYS])
 
 class ManagerButton(ButtonEntity):
     _attr_has_entity_name = True
@@ -454,3 +456,18 @@ class ManagerButton(ButtonEntity):
             except Exception as exc:
                 m.notify("Sicherung gestoppt: " + str(exc))
                 raise HomeAssistantError(str(exc)) from exc
+
+
+class RemoteButton(ButtonEntity):
+    """Expose remote commands as ordinary Home Assistant buttons."""
+    _attr_has_entity_name = True
+    _attr_should_poll = False
+
+    def __init__(self, entry, manager, kind):
+        self.manager, self.kind = manager, kind
+        _, self._attr_name, self._attr_icon = REMOTE_KEYS[kind]
+        self._attr_unique_id = f"{entry.entry_id}_remote_{kind}"
+        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Fire TV Channel Manager", manufacturer="Fire TV", model="HD+ Senderverwaltung")
+
+    async def async_press(self):
+        await press_remote_key(self.manager, self.kind)
