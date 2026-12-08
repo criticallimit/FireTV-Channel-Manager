@@ -29,34 +29,12 @@ class TelevisionSwitch(SwitchEntity):
             state = await self.manager.power_state()
             self._attr_available = True
             self._attr_is_on = state == "on" if state in ("on", "off") else None
-            self.manager.power_observed = self._apply_playback
-            self._apply_playback(getattr(self.manager, "playback_report", {}))
             self.async_write_ha_state()
             return
         self.async_on_remove(async_track_state_change_event(
             self.hass, [self.manager.entity], self._source_changed
         ))
         self._apply_source(self.hass.states.get(self.manager.entity))
-
-    @callback
-    def _apply_playback(self, report):
-        status = report.get("status")
-        if status == "off":
-            value = False
-        elif status in ("live_tv", "unknown_channel", "not_live_tv", "not_broadcast"):
-            value = True
-        elif status == "unavailable":
-            value = None
-        else:
-            return
-        if self._attr_is_on != value:
-            self._attr_is_on = value
-            self.async_write_ha_state()
-
-    async def async_will_remove_from_hass(self):
-        if getattr(self.manager, "power_observed", None) == self._apply_playback:
-            self.manager.power_observed = None
-        await super().async_will_remove_from_hass()
 
     @callback
     def _apply_source(self, state):

@@ -93,7 +93,7 @@ class CurrentProgrammeReader:
         tick = monotonic()
         if self.key == key and self.checked is not None:
             cached = programme_at(self.window, now)
-            if cached is not None:
+            if cached is not None and tick - self.checked < 300:
                 self.result = cached
                 return cached
             if cached is None and tick - self.checked < 60 and self.result is None:

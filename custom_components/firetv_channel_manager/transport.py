@@ -1,11 +1,9 @@
 """Independent local ADB transport and Wake-on-LAN, no HA ADB service."""
 import asyncio
-from contextlib import aclosing
 import ipaddress
 import re
 import socket
 from pathlib import Path
-from time import monotonic
 from homeassistant.exceptions import HomeAssistantError
 
 ADB_PORT = 5555
@@ -108,9 +106,6 @@ class DirectADB:
         self.device = None
         self.signer = None
         self.lock = asyncio.Lock()
-        self.bridge_secret = None
-        self.event_source = None
-        self.bridge_retry_after = 0
 
     async def _connect(self):
         if self.device is not None and self.device.available:
@@ -156,45 +151,6 @@ class DirectADB:
                 await self._close()
                 raise HomeAssistantError("ADB-Verbindung/Befehl fehlgeschlagen: " +
                                          type(exc).__name__) from exc
-
-    @property
-    def can_stream(self):
-        return bool(self.bridge_secret) and monotonic() >= self.bridge_retry_after
-
-    async def event_chunks(self, command):
-        """Use only the independent TCP bridge, never a competing ADB session.
-
-        If the bridge is not usable, the coordinator's proven shared ADB
-        snapshot remains the fallback.
-        """
-        if not self.can_stream:
-            return
-        from .bridge import bridge_chunks
-        try:
-            async with aclosing(bridge_chunks(self.host, self.bridge_secret)) as stream:
-                async for chunk in stream:
-                    self.event_source = "bridge"
-                    yield chunk
-        finally:
-            self.event_source = None
-
-    async def install_bridge(self, apk):
-        # Never uninstall an existing package to work around a signature mismatch.
-        async with self.lock:
-            target = '/data/local/tmp/fcm-smart-tv-bridge.apk'
-            try:
-                async with asyncio.timeout(90):
-                    await self._connect()
-                    await self.device.push(str(apk), target, transport_timeout_s=10, read_timeout_s=20)
-                    result = await self.device.shell('pm install -r ' + target, read_timeout_s=50, timeout_s=60)
-                    if 'Success' not in result.splitlines():
-                        raise HomeAssistantError('Bridge-Installation fehlgeschlagen: ' + result[:300])
-            finally:
-                try:
-                    if self.device is not None and self.device.available:
-                        await self.device.shell('rm -f ' + target, read_timeout_s=5, timeout_s=5)
-                except Exception:
-                    pass
 
     async def discover(self):
         response = await self.command(

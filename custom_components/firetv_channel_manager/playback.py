@@ -67,7 +67,7 @@ CURRENT_COMMAND = (
     "echo FCM_TUNER; if [ \"$L\" = 1 ]; then "
     "dumpsys tv_input | sed -n '/sessionStateMap:/,/mainSessionToken:/p' | "
     "grep -E 'SessionState@|inputId:|sessionId:|callingPid:|sessionToken:|mainSessionToken:|currentChannel(Name|Number|Uri):' | head -n 60; fi; "
-    "echo FCM_MEDIA; date +%s; if [ \"$L\" = 1 ]; then pidof com.amazon.tv.livetv; fi; "
+    "echo FCM_MEDIA; if [ \"$L\" = 1 ]; then date +%s; pidof com.amazon.tv.livetv; fi; "
     "echo FCM_TUNE_EVENTS; if [ \"$L\" = 1 ]; then "
     "logcat -d -v epoch 2>/dev/null | grep -E 'tvsdk_HbbTvTisSession.*onChannelChanged|StationTuner.*Tune to' | tail -n 80; fi; "
     "echo FCM_END"
@@ -173,7 +173,7 @@ class PlaybackTracker:
             self.watermark = max(self.watermark or 0, self.last_event)
         self.session = self.last = self.last_event = None
 
-    def update(self, sections, rows=(), *, startup=False, since=None):
+    def update(self, sections, rows=(), *, startup=False):
         session, status = current_session(sections)
         if session is None:
             # Missing/partial dumpsys during a short interruption is not a
@@ -225,8 +225,7 @@ class PlaybackTracker:
                 native_history = initial_history and result is not None and "service_id" in result
                 age = now - stamp
                 newer_in_same_session = not new_session and self.last_event is not None
-                after_inactive = since is not None and stamp >= since and result is not None and 'service_id' in result
-                if age >= -1 and (age <= 30 or native_history or newer_in_same_session or after_inactive) and (self.last_event is None or stamp > self.last_event) and (self.watermark is None or stamp > self.watermark):
+                if age >= -1 and (age <= 30 or native_history or newer_in_same_session) and (self.last_event is None or stamp > self.last_event) and (self.watermark is None or stamp > self.watermark):
                     self.last_event = stamp
                     self.last = result
                     if self.last is not None and native_history and age > 30:
@@ -359,8 +358,6 @@ class PlaybackReader:
         self.initial_sample = True
         self.saved_loaded = False
         self.saved_record = None
-        self.last_device_clock = None
-        self.last_inactive_clock = None
         self.metrics = {"samples": 0, "full_history": 0, "skipped_busy": 0,
                         "storage_writes": 0, "adb_seconds_total": 0.0}
         manager.playback_metrics = self.metrics
@@ -386,9 +383,6 @@ class PlaybackReader:
                     self.metrics["adb_seconds_total"] = round(self.metrics["adb_seconds_total"] + duration, 3)
                 sections = parse_probe(raw)
                 session, session_status = current_session(sections)
-                clock = sections['media'].splitlines()
-                if clock and clock[0].isdigit():
-                    self.last_device_clock = int(clock[0])
                 if session is not None:
                     self.metrics["full_history"] += 1
 
@@ -406,12 +400,7 @@ class PlaybackReader:
                             self.metrics["storage_writes"] += 1
                 if session is not None and self.tracker.session is None:
                     restore_session(self.tracker, sections, self.saved_record)
-                report = self.tracker.update(sections, rows, startup=startup and session is not None,
-                                             since=self.last_inactive_clock)
-                if session_status in ('off', 'not_live_tv', 'not_broadcast'):
-                    self.last_inactive_clock = self.last_device_clock
-                elif session is not None and report.get('status') == 'live_tv':
-                    self.last_inactive_clock = None
+                report = self.tracker.update(sections, rows, startup=startup and session is not None)
                 if report.get("status") == "live_tv" or session_status in ("off", "not_live_tv", "not_broadcast"):
                     self.initial_sample = False
                 saved = playback_record(self.tracker)

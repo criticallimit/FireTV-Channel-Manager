@@ -1,4 +1,3 @@
-import asyncio
 import voluptuous as vol
 from homeassistant.const import Platform
 from homeassistant.core import SupportsResponse
@@ -9,9 +8,6 @@ from .operations import run_operation
 from .playback import inspect_playback
 from homeassistant.helpers import entity_registry as er
 from .button import Manager
-from .bridge import configure_bridge, disable_bridge, AutomaticBridge
-from .command_gate import foreground_slot
-from homeassistant.helpers.storage import Store
 
 DOMAIN = "firetv_channel_manager"
 PLATFORMS = [Platform.BUTTON, Platform.SWITCH, Platform.NUMBER, Platform.SENSOR]
@@ -40,35 +36,6 @@ def _register_tune_service(hass):
 
     async def handle_playback(call):
         return await inspect_playback(get_manager(call))
-
-    async def handle_bridge(call):
-        manager = get_manager(call)
-        async with manager.bridge_lock:
-            async with foreground_slot(manager):
-                result = await configure_bridge(manager, install=call.data.get('install', True))
-                manager.auto_bridge.set_disabled(False)
-        restart = getattr(manager, 'restart_event_stream', None)
-        if restart:
-            restart()
-        return result
-
-    async def handle_bridge_disable(call):
-        manager = get_manager(call)
-        manager.auto_bridge.set_disabled(True)
-        async with manager.bridge_lock:
-            async with foreground_slot(manager):
-                result = await disable_bridge(manager)
-        restart = getattr(manager, 'restart_event_stream', None)
-        if restart:
-            restart()
-        return result
-
-    hass.services.async_register(DOMAIN, 'bridge_setup', handle_bridge,
-        schema=vol.Schema({vol.Optional('host'): str, vol.Optional('entity_id'): str,
-                           vol.Optional('install', default=True): bool}), supports_response=SupportsResponse.OPTIONAL)
-    hass.services.async_register(DOMAIN, 'bridge_disable', handle_bridge_disable,
-        schema=vol.Schema({vol.Optional('host'): str, vol.Optional('entity_id'): str}),
-        supports_response=SupportsResponse.OPTIONAL)
 
     async def handle_cancel(call):
         await run_operation(get_manager(call), "cancel")
@@ -113,24 +80,13 @@ async def async_setup_entry(hass, entry):
     for item in er.async_entries_for_config_entry(registry, entry.entry_id):
         if item.platform == DOMAIN and item.unique_id in obsolete:
             registry.async_remove(item.entity_id)
-    manager = Manager(hass, entry)
-    manager.bridge_store = Store(hass, 1, DOMAIN + '.' + entry.entry_id + '.bridge', private=True)
-    saved_bridge = await manager.bridge_store.async_load() or {}
-    manager.bridge_lock = asyncio.Lock()
-    if manager.transport is not None and not saved_bridge.get('disabled'):
-        manager.transport.bridge_secret = saved_bridge.get('secret')
-    manager.auto_bridge = AutomaticBridge(manager, lambda coro: entry.async_create_background_task(
-        hass, coro, name=f"{DOMAIN}_{entry.entry_id}_bridge_setup"), disabled=bool(saved_bridge.get('disabled')))
-    entry.async_on_unload(manager.auto_bridge.close)
-    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = manager
+    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = Manager(hass, entry)
     try:
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     except Exception:
         manager = hass.data[DOMAIN].pop(entry.entry_id, None)
-        if manager:
-            manager.auto_bridge.close()
-            if manager.transport is not None:
-                await manager.transport.close()
+        if manager and manager.transport is not None:
+            await manager.transport.close()
         raise
     # Remove only the replaced text/select control, not other user entities.
     for item in er.async_entries_for_config_entry(registry, entry.entry_id):
@@ -151,7 +107,7 @@ async def async_unload_entry(hass, entry):
             hass.services.async_remove(DOMAIN, "tune_channel")
             hass.services.async_remove(DOMAIN, "inspect_channel_overview")
             hass.services.async_remove(DOMAIN, "inspect_playback")
-            for service in ("cancel_sync", "restore_original", "diagnose", "bridge_setup", "bridge_disable"):
+            for service in ("cancel_sync", "restore_original", "diagnose"):
                 hass.services.async_remove(DOMAIN, service)
         return True
     return False
