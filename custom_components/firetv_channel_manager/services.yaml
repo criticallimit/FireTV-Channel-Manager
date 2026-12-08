@@ -34,3 +34,51 @@ inspect_channel_overview:
           filter:
             - domain: media_player
               integration: androidtv
+
+cancel_sync:
+  name: Synchronisierung abbrechen
+  description: Fordert den Abbruch eines laufenden Senderlistenvorgangs an.
+  fields:
+    host:
+      name: Fire-TV-IP (optional bei einem Gerät)
+      selector:
+        text:
+    entity_id:
+      name: Bisherige ADB-Entität (nur bei älterer Einrichtung)
+      selector:
+        entity:
+          filter:
+            - domain: media_player
+              integration: androidtv
+
+restore_original:
+  name: Originalsenderliste wiederherstellen
+  description: Stellt die gesicherte Originalsenderliste über den geprüften nativen Import wieder her.
+  fields:
+    host:
+      name: Fire-TV-IP (optional bei einem Gerät)
+      selector:
+        text:
+    entity_id:
+      name: Bisherige ADB-Entität (nur bei älterer Einrichtung)
+      selector:
+        entity:
+          filter:
+            - domain: media_player
+              integration: androidtv
+
+diagnose:
+  name: Diagnose anzeigen
+  description: Zeigt die gespeicherte Senderlisten- und Importdiagnose an.
+  fields:
+    host:
+      name: Fire-TV-IP (optional bei einem Gerät)
+      selector:
+        text:
+    entity_id:
+      name: Bisherige ADB-Entität (nur bei älterer Einrichtung)
+      selector:
+        entity:
+          filter:
+            - domain: media_player
+              integration: androidtv

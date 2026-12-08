@@ -591,3 +591,53 @@ class DirectTransportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["mac"], "02:11:22:33:44:55")
         self.assertEqual(result["model"], "L75MB-FPEU")
         hass.async_add_executor_job.assert_not_awaited()
+
+
+class MaintenanceOperationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_sync_restore_and_diagnose_share_operation_path(self):
+        import asyncio
+        from unittest.mock import AsyncMock, Mock
+        from fcm_test.operations import run_operation
+        manager = types.SimpleNamespace(lock=asyncio.Lock(), cancel=True,
+            synchronize=AsyncMock(), programme_refresh=AsyncMock(),
+            diagnosis=AsyncMock(), notify=Mock())
+        await run_operation(manager, "transfer")
+        manager.synchronize.assert_awaited_once_with(original=False)
+        self.assertFalse(manager.cancel)
+        await run_operation(manager, "original")
+        manager.synchronize.assert_awaited_with(original=True)
+        self.assertEqual(manager.programme_refresh.await_count, 2)
+        await run_operation(manager, "diagnose_csv")
+        manager.diagnosis.assert_awaited_once()
+        async with manager.lock:
+            await run_operation(manager, "cancel")
+            self.assertTrue(manager.cancel)
+            with self.assertRaises(RuntimeError):
+                await run_operation(manager, "original")
+        self.assertEqual(manager.synchronize.await_count, 2)
+
+    async def test_error_still_refreshes_and_releases_lock(self):
+        import asyncio
+        from unittest.mock import AsyncMock, Mock
+        from fcm_test.operations import run_operation
+        manager = types.SimpleNamespace(lock=asyncio.Lock(), cancel=False,
+            synchronize=AsyncMock(side_effect=RuntimeError("test failure")),
+            programme_refresh=AsyncMock(), notify=Mock())
+        with self.assertRaises(RuntimeError):
+            await run_operation(manager, "transfer")
+        manager.programme_refresh.assert_awaited_once()
+        manager.notify.assert_called_once()
+        self.assertFalse(manager.lock.locked())
+
+    def test_device_buttons_and_legacy_cleanup(self):
+        import ast
+        root = Path(__file__).resolve().parents[1] / "custom_components/firetv_channel_manager"
+        source = (root / "button.py").read_text()
+        self.assertIn('ManagerButton(entry, manager, "transfer")', source)
+        self.assertIn("for kind in REMOTE_KEYS", source)
+        self.assertNotIn('("cancel", "transfer", "original", "diagnose_csv")', source)
+        init = (root / "__init__.py").read_text()
+        self.assertIn("'cancel', 'original', 'diagnose_csv'", init)
+        for service in ("cancel_sync", "restore_original", "diagnose"):
+            self.assertIn('"' + service + '"', init)
+            self.assertIn(service + ":", (root / "services.yaml").read_text())

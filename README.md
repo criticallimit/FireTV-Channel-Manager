@@ -30,10 +30,10 @@ Install [HA TV Guide](https://github.com/criticallimit/HA-TV-Guide) separately i
 3. The manager exports the native channel list, saves the original, prepares the new order, imports it and checks a fresh export on supported configurations.
 4. With TV Guide 1.3.9 or later, click a channel logo to send its programme number to the TV while Live TV is open.
 
-The original list can be restored using **Originalsenderliste wiederherstellen**. Synchronization and restore are explicit actions, not periodic background jobs.
+Only the synchronization button and TV controls are shown on the device page. Backups are retained automatically. Advanced maintenance is available in **Developer tools → Actions**: `firetv_channel_manager.restore_original`, `firetv_channel_manager.cancel_sync`, and `firetv_channel_manager.diagnose`. Synchronization and restore are explicit actions, not periodic background jobs. Existing automations using the removed maintenance buttons should use these actions instead.
 
 ## Compatibility and status
 
-HD+ satellite export/import has been verified on a Xiaomi Fire TV television. Cable and terrestrial support is experimental and depends on compatible native export/import formats. Simultaneous multi-source import is not enabled; combined sorting is a local preview. Standalone ADB and Wake-on-LAN have automated tests but real-device compatibility is not yet fully verified. Version 1.0.1 is the first regular release under the new name.
+HD+ satellite export/import has been verified on a Xiaomi Fire TV television. Cable and terrestrial support is experimental and depends on compatible native export/import formats. Simultaneous multi-source import is not enabled; combined sorting is a local preview. Standalone ADB and Wake-on-LAN have automated tests but real-device compatibility is not yet fully verified. Version 1.0.1 was the first regular release under the new name.
 
 This is an unofficial community project, not affiliated with or endorsed by Amazon. Fire TV and Amazon are trademarks of their respective owners.

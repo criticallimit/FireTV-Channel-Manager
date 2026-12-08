@@ -20,7 +20,7 @@ jobs:
           python -m compileall -q custom_components
           python -m unittest discover -s tests -p test_tuning.py -v
           python -m unittest discover -s tests -p test_standalone.py -v
-          python -c 'import json; assert json.load(open("custom_components/firetv_channel_manager/manifest.json"))["version"] == "1.0.1"'
+          python -c 'import json; assert json.load(open("custom_components/firetv_channel_manager/manifest.json"))["version"] == "1.0.2"'
           python - <<'PY'
           import sys, types, runpy
           from collections import Counter
@@ -161,7 +161,7 @@ jobs:
           assert diagnose(encode(original), encode(target), encode(target))["target_actual"]["same_records"]
           print("Three-way CSV diagnosis verified")
           source = open("custom_components/firetv_channel_manager/button.py").read()
-          assert '("cancel", "transfer", "original", "diagnose_csv")' in source
+          assert 'ManagerButton(entry, manager, "transfer")' in source
           assert "await self.start_import_trace(staged)" in source
           assert "await self.capture_import_trace" in source
           assert "logcat -c" not in source
@@ -195,22 +195,9 @@ jobs:
           cd custom_components/firetv_channel_manager
           zip -r ../../firetv_channel_manager.zip . -x '*/__pycache__/*' '__pycache__/*' '*.apk'
       - run: |
-          if gh release view v1.0.1 --json assets --jq '.assets[].name' | grep -Fxq firetv_channel_manager.zip; then
+          if gh release view v1.0.2 --json assets --jq '.assets[].name' | grep -Fxq firetv_channel_manager.zip; then
             echo "Release already published"; exit 0
           fi
-          gh release create v1.0.1 firetv_channel_manager.zip --target "$GITHUB_SHA" --title "1.0.1" --latest --notes "Smart TV Manager for Amazon Fire TV. Small bugfixes. Standalone IP setup with integrated ADB and Wake-on-LAN. DVB-C/T support is experimental; multi-source imports are not enabled. Real-device validation of direct ADB and wake remains incomplete."
+          gh release create v1.0.2 firetv_channel_manager.zip --target "$GITHUB_SHA" --title "1.0.2" --latest --notes "Small bugfixes. Simplified device controls: TV Guide synchronization and remote controls. Backup, restore, cancel and diagnosis remain available internally or as actions. Experimental broadcast limitations unchanged."
         env:
           GH_TOKEN: ${{ github.token }}
-      - name: Remove superseded releases and tags
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          gh release view v1.0.1 --json isDraft,isPrerelease,assets --jq '(.isDraft == false and .isPrerelease == false and any(.assets[]; .name == "firetv_channel_manager.zip"))' | grep -Fxq true
-          test "$(gh api repos/${GITHUB_REPOSITORY}/releases/latest --jq .tag_name)" = "v1.0.1"
-          for tag in v0.2.0-beta.7 v0.2.0-beta.6 v0.2.0-beta.5 v0.1.25 v0.1.24 v0.1.23 v0.1.22 v0.1.21 v0.1.20 v0.1.19 v0.1.18 v0.1.17 v0.1.16 v0.1.15 v0.1.14 v0.1.13 v0.1.12 v0.1.11; do
-            if gh release view "$tag" --json tagName --jq '.tagName' | grep -Fxq "$tag"; then
-              gh release delete "$tag" --cleanup-tag --yes
-            fi
-          done
-          gh api --paginate repos/${GITHUB_REPOSITORY}/releases --jq '.[].tag_name'

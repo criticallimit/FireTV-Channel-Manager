@@ -10,6 +10,7 @@ from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.storage import Store
 from .guide_sync import prepare, stage, export_paths, read_verified, compare_exports, diagnose_saved
 from .controls import REMOTE_KEYS, press_remote_key
+from .operations import run_operation
 from .transport import DirectADB
 from .broadcast_plan import save_broadcast_preview, plan_broadcast_restore
 from .broadcast_experimental import run_experimental
@@ -534,38 +535,22 @@ class Manager:
 
 async def async_setup_entry(hass, entry, async_add_entities):
     manager = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities([ManagerButton(entry, manager, kind) for kind in ("cancel", "transfer", "original", "diagnose_csv")])
+    async_add_entities([ManagerButton(entry, manager, "transfer")])
     async_add_entities([RemoteButton(entry, manager, kind) for kind in REMOTE_KEYS])
+
 
 class ManagerButton(ButtonEntity):
     _attr_has_entity_name = True
+    _attr_should_poll = False
+    _attr_name = "TV Guide synchronisieren"
+
     def __init__(self, entry, manager, kind):
         self.manager, self.kind = manager, kind
         self._attr_unique_id = f"{entry.entry_id}_{kind}"
-        self._attr_name = {"backup": "HD+ Senderliste sichern", "cancel": "Sicherung abbrechen", "status": "Sicherungsstatus anzeigen", "guide": "TV Guide abgleichen und Original-CSV sichern", "transfer": "TV Guide synchronisieren", "original": "Originalsenderliste wiederherstellen", "import": "Nativen Senderimport öffnen", "verify": "TV-Senderreihenfolge überprüfen", "diagnose_csv": "Diagnose anzeigen"}[kind]
         self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Smart TV Manager for Amazon Fire TV", manufacturer="Fire TV", model="Fire TV Smart TV")
+
     async def async_press(self):
-        m = self.manager
-        if self.kind == "cancel":
-            m.cancel = True
-            return
-        if m.lock.locked():
-            raise HomeAssistantError("Sicherung läuft bereits")
-        async with m.lock:
-            try:
-                if self.kind in ("transfer", "original"):
-                    m.cancel = False
-                    try:
-                        await asyncio.wait_for(m.synchronize(original=self.kind == "original"), timeout=900)
-                    finally:
-                        refresh = getattr(m, "programme_refresh", None)
-                        if refresh is not None:
-                            await refresh()
-                elif self.kind == "diagnose_csv":
-                    await m.diagnosis()
-            except Exception as exc:
-                m.notify("Sicherung gestoppt: " + str(exc))
-                raise HomeAssistantError(str(exc)) from exc
+        await run_operation(self.manager, self.kind)
 
 
 class RemoteButton(ButtonEntity):

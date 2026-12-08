@@ -4,6 +4,7 @@ from homeassistant.core import SupportsResponse
 from homeassistant.exceptions import HomeAssistantError
 from .tuning import tune_channel
 from .inventory import inspect_channel_overview
+from .operations import run_operation
 from homeassistant.helpers import entity_registry as er
 from .button import Manager
 
@@ -32,6 +33,25 @@ def _register_tune_service(hass):
     async def handle_overview(call):
         return await inspect_channel_overview(get_manager(call))
 
+    async def handle_cancel(call):
+        await run_operation(get_manager(call), "cancel")
+
+    async def handle_restore(call):
+        await run_operation(get_manager(call), "original")
+
+    async def handle_diagnose(call):
+        await run_operation(get_manager(call), "diagnose_csv")
+
+    for service, handler in (
+        ("cancel_sync", handle_cancel),
+        ("restore_original", handle_restore),
+        ("diagnose", handle_diagnose),
+    ):
+        hass.services.async_register(
+            DOMAIN, service, handler,
+            schema=vol.Schema({vol.Optional("entity_id"): str, vol.Optional("host"): str}),
+        )
+
     hass.services.async_register(
         DOMAIN, "tune_channel", handle_tune,
         schema=vol.Schema({vol.Required("channel_id"): vol.All(str, vol.Length(min=1, max=512)),
@@ -47,7 +67,7 @@ def _register_tune_service(hass):
 
 async def async_setup_entry(hass, entry):
     registry = er.async_get(hass)
-    obsolete = {f'{entry.entry_id}_{kind}' for kind in ('install', 'diagnose', 'result', 'backup', 'status', 'guide', 'import', 'verify')}
+    obsolete = {f'{entry.entry_id}_{kind}' for kind in ('install', 'diagnose', 'result', 'backup', 'status', 'guide', 'import', 'verify', 'cancel', 'original', 'diagnose_csv')}
     for item in er.async_entries_for_config_entry(registry, entry.entry_id):
         if item.platform == DOMAIN and item.unique_id in obsolete:
             registry.async_remove(item.entity_id)
@@ -77,5 +97,7 @@ async def async_unload_entry(hass, entry):
         if not hass.data[DOMAIN]:
             hass.services.async_remove(DOMAIN, "tune_channel")
             hass.services.async_remove(DOMAIN, "inspect_channel_overview")
+            for service in ("cancel_sync", "restore_original", "diagnose"):
+                hass.services.async_remove(DOMAIN, service)
         return True
     return False
