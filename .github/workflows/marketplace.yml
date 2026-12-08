@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: |
           python -m compileall -q custom_components
-          python -c 'import json; assert json.load(open("custom_components/firetv_channel_manager/manifest.json"))["version"] == "0.1.17"'
+          python -c 'import json; assert json.load(open("custom_components/firetv_channel_manager/manifest.json"))["version"] == "0.1.18"'
           python - <<'PY'
           import sys, types, runpy
           from collections import Counter
@@ -162,13 +162,28 @@ jobs:
           assert "await self.capture_import_trace" in source
           assert "logcat -c" not in source
           print("Import trace hooks and button consolidation verified")
+          native = runpy.run_path("custom_components/firetv_channel_manager/guide_sync.py")["native_candidate"]
+          fixture = b',1,,-1-1019-10301,"Das Erste HD",DAS1,1\n,2,,-1-1011-11130,"ZDF HD",DAS1,1\n'
+          rows_native = list(csv.reader(io.StringIO(fixture.decode())))
+          reordered = [rows_native[1].copy(), rows_native[0].copy()]
+          reordered[0][1], reordered[1][1] = "1", "2"
+          assert native(fixture, rows_native) == fixture
+          assert native(fixture, reordered) == b',1,,-1-1011-11130,"ZDF HD",DAS1,1\n,2,,-1-1019-10301,"Das Erste HD",DAS1,1\n'
+          for ending in (b'\n', b'\r\n'):
+              sample = b'\xef\xbb\xbf' + ending.join([b',11,,-1-1-1,"Name, ""quoted""",DAS1,1', b',20,,-1-1-2,"Other",DAS1,1'])
+              original_rows = list(csv.reader(io.StringIO(sample.decode("utf-8-sig"))))
+              assert native(sample, original_rows) == sample
+              new = [original_rows[1].copy(), original_rows[0].copy()]
+              new[0][1], new[1][1] = "1", "2"
+              assert native(sample, new) == b'\xef\xbb\xbf' + ending.join([b',1,,-1-1-2,"Other",DAS1,1', b',2,,-1-1-1,"Name, ""quoted""",DAS1,1'])
+          print("Native CSV bytes, quoted names, BOM and line endings verified")
           PY
           cd custom_components/firetv_channel_manager
           zip -r ../../firetv_channel_manager.zip . -x '*/__pycache__/*' '__pycache__/*' '*.apk'
       - run: |
-          if gh release view v0.1.17 --json assets --jq '.assets[].name' | grep -Fxq firetv_channel_manager.zip; then
+          if gh release view v0.1.18 --json assets --jq '.assets[].name' | grep -Fxq firetv_channel_manager.zip; then
             echo "Release already published"; exit 0
           fi
-          gh release create v0.1.17 firetv_channel_manager.zip --target "$GITHUB_SHA" --title "0.1.17 - HD+ Sicherung" --notes "Small bugfixes"
+          gh release create v0.1.18 firetv_channel_manager.zip --target "$GITHUB_SHA" --title "0.1.18 - HD+ Sicherung" --notes "Small bugfixes"
         env:
           GH_TOKEN: ${{ github.token }}
