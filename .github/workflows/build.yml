@@ -1,5 +1,5 @@
 name: Build diagnostic APK
-on: [workflow_dispatch, push]
+on: workflow_dispatch
 permissions:
   contents: read
 jobs:
