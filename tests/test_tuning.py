@@ -1291,7 +1291,7 @@ class FollowupTests(unittest.TestCase):
         method = next(node for node in ast.walk(tree)
                       if isinstance(node, ast.AsyncFunctionDef) and node.name == "_async_update_data")
         self.assertLess(source.index("self.async_update_listeners()", source.index("async def _async_update_data")),
-                        source.index("await self.programme_reader.read(report)"))
+                        source.index("self._schedule_programme_lookup(report)", source.index("async def _async_update_data")))
 
 
 class StabilityRollbackTests(unittest.TestCase):
@@ -1360,3 +1360,77 @@ class RollbackRegressionTests(unittest.IsolatedAsyncioTestCase):
         for status in ("live_tv", "live_tv", "busy", "off", "not_live_tv", "unavailable", "unknown_channel"):
             publish(coordinator, {"status": status})
         self.assertEqual(changes, [(True, True), (False, True), (True, True), (None, False), (True, True)])
+
+
+class NonBlockingProgrammeTests(unittest.IsolatedAsyncioTestCase):
+    def methods(self):
+        import ast
+        import asyncio
+        import logging
+        from datetime import datetime, timezone, timedelta
+        from fcm_test.followup import position, immediate_report
+        from fcm_test.playback import poll_seconds
+        root = Path(__file__).resolve().parents[1] / "custom_components/firetv_channel_manager"
+        tree = ast.parse((root / "sensor.py").read_text())
+        cls = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "PlaybackCoordinator")
+        names = {"_async_update_data", "_cached_programme", "_schedule_programme_lookup",
+                 "_programme_lookup_worker", "_publish_position"}
+        methods = [node for node in cls.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in names]
+        for method in methods:
+            method.decorator_list = []
+        scope = {"asyncio": asyncio, "datetime": datetime, "timezone": timezone, "timedelta": timedelta,
+                 "position": position, "immediate_report": immediate_report, "poll_seconds": poll_seconds,
+                 "DOMAIN": "test", "_LOGGER": logging.getLogger("test"),
+                 "HomeAssistantError": RuntimeError, "UpdateFailed": RuntimeError}
+        exec(compile(ast.Module(body=methods, type_ignores=[]), "<actual-coordinator>", "exec"), scope)
+        return types.SimpleNamespace(**{name: scope[name] for name in names})
+
+    async def test_blocked_epg_does_not_block_second_tv_update_and_no_stale_title(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        methods = self.methods()
+        first = {"status": "live_tv", "name": "ZDF HD", "number": 2, "reception": "satellite"}
+        second = {"status": "live_tv", "name": "VOX HD", "number": 9, "reception": "satellite"}
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        class Guide:
+            requests = 0
+            async def read(self, report):
+                self.requests += 1
+                if report["name"] == "ZDF HD":
+                    entered.set()
+                    await release.wait()
+                return {"title": report["name"]}
+        changes = []
+        manager = types.SimpleNamespace(transport=None)
+        entry = types.SimpleNamespace(async_create_background_task=lambda hass, coro, name: asyncio.create_task(coro))
+        reader = types.SimpleNamespace(read=AsyncMock(side_effect=[first, second]), metrics={})
+        class Coordinator:
+            pass
+        for name, fn in vars(methods).items():
+            setattr(Coordinator, name, fn)
+        c = Coordinator()
+        c.manager, c.entry, c.hass, c.entry_id = manager, entry, None, "test"
+        c.reader, c.programme_reader = reader, Guide()
+        c._control_closed, c._metadata_ready, c._bridge_cleanup_done = False, True, True
+        c._programme_task, c._programme_target, c._programme_generation = None, None, 0
+        c.data, c.last_update_success = None, True
+        c.async_update_listeners = lambda: changes.append(dict(c.data))
+        try:
+            c.data = await asyncio.wait_for(c._async_update_data(), 1)
+            await asyncio.wait_for(entered.wait(), 1)
+            self.assertFalse(release.is_set())
+            c.data = await asyncio.wait_for(c._async_update_data(), 1)
+            self.assertEqual(c.data["name"], "VOX HD")
+            self.assertIsNone(c.data["programme"])
+            self.assertEqual(reader.read.await_count, 2)
+            release.set()
+            await asyncio.wait_for(c._programme_task, 1)
+            self.assertEqual(c.data["programme"]["title"], "VOX HD")
+            self.assertTrue(all(not r.get("programme") or r["programme"]["title"] == r["name"] for r in changes))
+            self.assertEqual(c.programme_reader.requests, 2)
+        finally:
+            release.set()
+            if c._programme_task is not None and not c._programme_task.done():
+                c._programme_task.cancel()
+                await asyncio.gather(c._programme_task, return_exceptions=True)

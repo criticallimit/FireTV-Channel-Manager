@@ -1,6 +1,7 @@
 """Current broadcast sensors sharing one read-only polling coordinator."""
+import asyncio
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from time import monotonic
 
 from homeassistant.components.sensor import SensorEntity
@@ -52,6 +53,9 @@ class PlaybackCoordinator(DataUpdateCoordinator):
         self._metadata_attempt_at = None
         self.reader = PlaybackReader(manager)
         self.programme_reader = CurrentProgrammeReader(hass)
+        self._programme_task = None
+        self._programme_target = None
+        self._programme_generation = 0
 
     async def _async_update_data(self):
         try:
@@ -67,7 +71,6 @@ class PlaybackCoordinator(DataUpdateCoordinator):
                 self.data = early
                 self.last_update_success = True
                 self.async_update_listeners()
-            programme = await self.programme_reader.read(report)
             if not self._metadata_ready and report.get("status") in ("live_tv", "unknown_channel", "not_live_tv", "not_broadcast"):
                 now = monotonic()
                 if self._metadata_attempt_at is None or now - self._metadata_attempt_at >= 600:
@@ -76,7 +79,6 @@ class PlaybackCoordinator(DataUpdateCoordinator):
                         self._metadata_ready = await refresh_device_info(self.manager, self.entry_id)
                     except Exception:
                         _LOGGER.debug("Could not refresh television metadata", exc_info=True)
-            self.reader.metrics["epg_requests"] = self.programme_reader.requests
             if (getattr(self.manager, "transport", None) is not None
                     and report.get("status") in ("live_tv", "unknown_channel", "not_live_tv", "not_broadcast")
                     and not self._bridge_cleanup_done
@@ -84,12 +86,71 @@ class PlaybackCoordinator(DataUpdateCoordinator):
                 self._bridge_cleanup_task = self.entry.async_create_background_task(
                     self.hass, self._stop_experimental_bridge(),
                     name=f"{DOMAIN}_{self.entry_id}_stop_old_bridge")
+            # Do not keep the coordinator's refresh lock while waiting for
+            # the optional EPG service. The worker only updates matching data.
+            programme = self._cached_programme(report)
+            self._schedule_programme_lookup(report)
             return {**report, "programme": programme}
         except (HomeAssistantError, OSError, ValueError) as exc:
             self.update_interval = timedelta(seconds=60)
             self._publish_position({"status": "unavailable"})
-            self.programme_reader.clear()
+            self._schedule_programme_lookup({"status": "unavailable"})
             raise UpdateFailed(str(exc)) from exc
+
+    def _cached_programme(self, report):
+        previous = self.data or {}
+        if report.get("status") != "live_tv" or position(previous) != position(report):
+            return None
+        programme = previous.get("programme")
+        if programme:
+            try:
+                now = datetime.now(timezone.utc)
+                if datetime.fromisoformat(programme["programme_start"]) <= now < datetime.fromisoformat(programme["programme_end"]):
+                    return programme
+            except (KeyError, TypeError, ValueError):
+                pass
+        return None
+
+    @callback
+    def _schedule_programme_lookup(self, report):
+        if self._control_closed:
+            return
+        target = self._programme_target
+        if target is None or position(target) != position(report) or target.get("reception") != report.get("reception"):
+            self._programme_generation += 1
+        self._programme_target = dict(report)
+        if self._programme_task is None or self._programme_task.done():
+            self._programme_task = self.entry.async_create_background_task(
+                self.hass, self._programme_lookup_worker(),
+                name=f"{DOMAIN}_{self.entry_id}_programme_lookup")
+
+    async def _programme_lookup_worker(self):
+        # Even with eager task scheduling, let the current coordinator refresh
+        # publish its report before the worker can update listeners.
+        await asyncio.sleep(0)
+        while not self._control_closed:
+            target = self._programme_target
+            generation = self._programme_generation
+            if target is None:
+                return
+            try:
+                programme = await self.programme_reader.read(target)
+            except Exception:
+                _LOGGER.debug("Optional EPG lookup failed", exc_info=True)
+                programme = None
+            self.reader.metrics["epg_requests"] = self.programme_reader.requests
+            if self._control_closed:
+                return
+            if generation != self._programme_generation:
+                # Coalesce rapid channel changes into the newest observation.
+                continue
+            if (self.last_update_success and self.data is not None
+                    and position(self.data) == position(target)
+                    and self.data.get("reception") == target.get("reception")
+                    and self.data.get("programme") != programme):
+                self.data = {**self.data, "programme": programme}
+                self.async_update_listeners()
+            return
 
     async def _stop_experimental_bridge(self):
         # Rollback migration: stop only our own experimental app, never
@@ -127,6 +188,8 @@ class PlaybackCoordinator(DataUpdateCoordinator):
     def close_control_refresh(self):
         self._control_closed = True
         self.cancel_control_refresh()
+        if self._programme_task is not None and not self._programme_task.done():
+            self._programme_task.cancel()
         if self._bridge_cleanup_task is not None and not self._bridge_cleanup_task.done():
             self._bridge_cleanup_task.cancel()
 
