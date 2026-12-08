@@ -828,3 +828,37 @@ class IndependentProgrammeNumberTests(NativeTunerEventTests):
         self.assertIn('"current_channel"', source)
         self.assertIn('"current_programme"', source)
         self.assertNotIn("async def async_update(", source)
+
+
+class VerifiedProgrammePositionTests(unittest.TestCase):
+    def report(self, name="VOX HD", native_id="ccid://example"):
+        return {"name": name, "number": 91, "native_id": native_id,
+                "number_source": "native_display_number", "source": "tuner_reported_selection",
+                "status": "live_tv", "reception": "satellite"}
+
+    def test_vox_native_91_is_verified_slot_8(self):
+        from fcm_test.playback import mapped_programme
+        rows = [["", "8", "", "vox", "VOX HD", "", ""],
+                ["", "91", "", "other", "Other HD", "", ""]]
+        result = mapped_programme(self.report(), rows, list_kind="satellite")
+        self.assertEqual(result["number"], 8)
+        self.assertEqual(result["native_display_number"], 91)
+        self.assertEqual(result["number_source"], "verified_channel_list")
+
+    def test_native_identity_without_name(self):
+        from fcm_test.playback import mapped_programme
+        rows = [["", "8", "", "ccid://example", "VOX HD", "", ""]]
+        result = mapped_programme(self.report(name=None), rows, list_kind="satellite")
+        self.assertEqual(result["number"], 8)
+        self.assertEqual(result["name"], "VOX HD")
+
+    def test_duplicate_names_missing_list_and_wrong_reception(self):
+        from fcm_test.playback import mapped_programme
+        rows = [["", "8", "", "a", "VOX HD", "", ""],
+                ["", "9", "", "b", "VOX HD", "", ""]]
+        for candidates, kind in ((rows, "satellite"), ([], "satellite"), (rows[:1], "cable")):
+            result = mapped_programme(self.report(), candidates, list_kind=kind)
+            self.assertIsNone(result["number"])
+            self.assertEqual(result["native_display_number"], 91)
+            self.assertEqual(result["name"], "VOX HD")
+        self.assertIsNone(mapped_programme(self.report(), [["", "8", "", "a", "VOX", "", ""]], list_kind="satellite")["number"])

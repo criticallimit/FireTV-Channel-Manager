@@ -1,5 +1,6 @@
 """Read-only diagnostic for identifying the current native TV channel."""
 import re
+import unicodedata
 from homeassistant.exceptions import HomeAssistantError
 
 COMMAND = (
@@ -85,8 +86,12 @@ def native_channel_event(line, kind):
     if "service_type=SERVICE_TYPE_AUDIO_VIDEO" not in body:
         return None
     result = {"name": name or None, "number": slot,
-              "source": "tuner_reported_selection"}
-    # Optional native identity fields, not needed to map the display number.
+              "source": "tuner_reported_selection", "number_source": "native_display_number"}
+    # Capture the native provider ID without guessing its export format.
+    provider = re.search(r"\binternal_provider_id=(\S+)", body)
+    if provider:
+        result["native_id"] = provider[1]
+    # Optional native identity fields.
     for field in ("service_id", "original_network_id", "transport_stream_id"):
         value = re.search(r"\b" + field + r"=(\d+)(?:\s|$)", body)
         if value:
@@ -183,7 +188,7 @@ class PlaybackTracker:
                         name = match[3].strip()
                         exact = [row for row in rows if row[4] == name]
                         result = ({"name": name, "number": int(exact[0][1]),
-                                   "source": "tuner_reported_selection"}
+                                   "source": "tuner_reported_selection", "number_source": "verified_channel_list"}
                                   if len(exact) == 1 else None)
                         matches.append((float(match[1]), result))
             if matches:
@@ -208,6 +213,50 @@ class PlaybackTracker:
         return result
 
 
+
+def mapped_programme(report, rows, *, list_kind=None):
+    """Distinguish provider numbering from verified TV programme positions.
+
+    Exact native ID wins, otherwise a unique exact station name (including
+    quality and region). Do not use the provider number as a reordered slot.
+    """
+    result = dict(report)
+    if result.get("status") != "live_tv":
+        return result
+    if result.get("number_source") != "native_display_number":
+        return result
+    result["native_display_number"] = result.pop("number", None)
+    result["number"] = None
+    result["number_source"] = "unresolved"
+    if list_kind != result.get("reception"):
+        return result
+    native_id = result.get("native_id")
+    exact = [row for row in rows if native_id and row[3] == native_id]
+    if not exact and result.get("name"):
+        normalize = lambda value: unicodedata.normalize("NFKC", value).strip().casefold()
+        name = normalize(result["name"])
+        exact = [row for row in rows if normalize(row[4]) == name]
+    if len(exact) == 1:
+        result["number"] = int(exact[0][1])
+        result["number_source"] = "verified_channel_list"
+        if not result.get("name"):
+            result["name"] = exact[0][4]
+    return result
+
+
+def verified_list_kind(data):
+    if not data.get("broadcast_experimental_active"):
+        return "satellite"
+    label = str((data.get("broadcast_tuning") or {}).get("group", "")).casefold()
+    if any(word in label for word in ("terrestr", "antenne", "dvb-t")):
+        return "terrestrial"
+    if any(word in label for word in ("kabel", "cable", "dvb-c")):
+        return "cable"
+    if any(word in label for word in ("satellit", "hd+", "dvb-s")):
+        return "satellite"
+    return None
+
+
 class PlaybackReader:
     """Single read and tracker shared by both HA sensors."""
     def __init__(self, manager):
@@ -225,13 +274,15 @@ class PlaybackReader:
                 startup = self.initial_sample
                 sections = parse_probe(await self.manager.command(
                     STARTUP_COMMAND if startup else CURRENT_COMMAND))
+                data = {}
                 try:
-                    rows = verified_rows(await self.manager.store.async_load() or {})
+                    data = await self.manager.store.async_load() or {}
+                    rows = verified_rows(data)
                 except HomeAssistantError:
                     rows = ()
                 report = self.tracker.update(sections, rows, startup=startup)
                 self.initial_sample = False
-                return report
+                return mapped_programme(report, rows, list_kind=verified_list_kind(data))
             except (HomeAssistantError, OSError, ValueError):
                 self.tracker.reset()
                 raise
