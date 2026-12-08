@@ -442,15 +442,18 @@ class Manager:
         self.notify("1/4 – Broadcast-Senderbestand prüfen und sichern.")
         overview = await read_broadcast_overview(self)
         active = configured_broadcast_groups(overview)
+        # Invalidate old tuning maps before a different or incomplete broadcast workflow.
+        if len(active) != 1 or active[0]["label"] != "HD+":
+            data = await self.store.async_load() or {}
+            data["broadcast_experimental_active"] = True
+            data.pop("broadcast_tuning", None)
+            await self.store.async_save(data)
         if len(active) == 1 and active[0]["label"] != "HD+":
             group = active[0]
             data = await self.store.async_load() or {}
             saved = data.get("broadcast_original") if original else None
             if original and not saved:
                 raise HomeAssistantError("Broadcast-Originalsicherung fehlt.")
-            # Do not let a previous satellite tuning map address a different list.
-            data["broadcast_experimental_active"] = True
-            await self.store.async_save(data)
             archive = await backup_broadcast_groups(self, overview)
             if not archive["complete"]:
                 raise HomeAssistantError("Broadcast-Sicherung unvollständig. Keine Sender verändert.")
@@ -460,7 +463,8 @@ class Manager:
                 guide = [{"id": e["guide_id"], "name": e["name"]} for e in preview["entries"]]
             self.notify("Experimenteller Broadcast-Import – Originalsicherung vorhanden.")
             report = await run_experimental(self, group, archive, original=saved, guide=guide)
-            self.notify(f"Experimenteller Broadcast-Import verifiziert: {report['count']} Sender.")
+            self.notify(f"Experimentelle Broadcast-Senderliste geprüft: {report['count']} Sender." +
+                        (" Import verifiziert." if report["changed"] else " Keine Änderung erforderlich."))
             return
         if len(active) != 1 or active[0]["native_export"] != "verified_hdplus":
             if original:
@@ -511,6 +515,7 @@ class Manager:
             raise HomeAssistantError(f"Import nicht verifiziert: {len(report['differences'])} abweichende Plätze. Diagnose anzeigen.")
         data = await self.store.async_load() or {}
         data.pop("broadcast_experimental_active", None)
+        data.pop("broadcast_tuning", None)
         await self.store.async_save(data)
         self.notify(f"4/4 – {'Original wiederhergestellt' if original else 'TV Guide synchronisiert'}. {report['actual_count']} Sender; keine abweichenden Programmplätze.")
 

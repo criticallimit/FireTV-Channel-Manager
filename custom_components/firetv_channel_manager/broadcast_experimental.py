@@ -100,6 +100,16 @@ async def stage_experimental(manager, source_path, raw):
     return path
 
 
+async def save_tuning_snapshot(manager, group, raw, path):
+    fmt, records = parse_broadcast_export(group, raw)
+    data = await manager.store.async_load() or {}
+    data["broadcast_tuning"] = {"group": group["label"], "channel_count": len(records),
+                                "format": fmt, "base64": base64.b64encode(raw).decode("ascii"),
+                                "sha256": hashlib.sha256(raw).hexdigest(),
+                                "path": path, "verified": True}
+    await manager.store.async_save(data)
+
+
 async def run_experimental(manager, group, archive, original=None, guide=None):
     if not archive.get("complete") or len(archive["groups"]) != 1 or group["label"] == "HD+":
         raise HomeAssistantError("Experimenteller Import benötigt genau eine vollständige Nicht-HD+-Liste.")
@@ -122,6 +132,7 @@ async def run_experimental(manager, group, archive, original=None, guide=None):
         target, _ = candidate_for(group, raw, guide)
     # No changes are needed if the native programme mapping already matches.
     if compare_native(group, target, raw):
+        await save_tuning_snapshot(manager, group, raw, entry["path"])
         return {"verified": True, "count": group["channel_count"], "changed": False}
     path = await stage_experimental(manager, entry["path"], target)
     await manager.open_broadcast_group(group)
@@ -159,4 +170,5 @@ async def run_experimental(manager, group, archive, original=None, guide=None):
     await manager.store.async_save(data)
     if not verified:
         raise HomeAssistantError("Experimenteller Import weicht vom Soll ab. Original gesichert; Wiederherstellung prüfen.")
+    await save_tuning_snapshot(manager, group, actual, fresh_path)
     return {"verified": True, "count": group["channel_count"], "changed": True}

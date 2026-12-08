@@ -446,3 +446,25 @@ class BroadcastOverviewTests(unittest.IsolatedAsyncioTestCase):
         from fcm_test.tuning import verified_rows
         with self.assertRaises(RuntimeError):
             verified_rows({"broadcast_experimental_active": True})
+
+
+    async def test_experimental_tuning_uses_only_checked_snapshot(self):
+        from fcm_test.broadcast_experimental import save_tuning_snapshot
+        from fcm_test.tuning import resolve_channel, verified_rows
+        from unittest.mock import AsyncMock
+        raw = b"40;n-tv HD;8468-16385-16900\r\n44;ZDF HD;8468-16385-16901\r\n"
+        data = {"broadcast_experimental_active": True}
+        async def save(value):
+            data.update(value)
+        manager = types.SimpleNamespace(store=types.SimpleNamespace(
+            async_load=AsyncMock(side_effect=lambda: dict(data)), async_save=AsyncMock(side_effect=save)))
+        await save_tuning_snapshot(manager, {"label": "Terrestrische Sender", "channel_count": 2},
+                                   raw, "/storage/test/list.txt")
+        self.assertEqual(resolve_channel(data, {"name": "ZDF"}), (44, "ZDF HD"))
+        self.assertEqual(resolve_channel(data, {"name": "n-tv"}), (40, "n-tv HD"))
+        data["broadcast_tuning"]["sha256"] = "bad"
+        with self.assertRaises(RuntimeError):
+            verified_rows(data)
+        data.pop("broadcast_tuning")
+        with self.assertRaises(RuntimeError):
+            verified_rows(data)

@@ -86,3 +86,12 @@ No automatic retry or rollback on an unconfirmed dialog. Multiple configured
 lists remain read-only pending evidence about shared numbering. Numeric
 switching for experimental lists remains disabled. No hardware verification
 for DVB-C/T is claimed. Stable 0.1.25 remains unchanged.
+
+## Experimental numeric selection
+
+Use the actual native export after verified import, or the fresh original
+when the desired mapping already matches. Store its checksum and format.
+Never fall back to the old HD+ map after entering a non-HD+ or multi-group
+workflow. Numeric key dispatch stays experimental for DVB-C/T; the verified
+snapshot proves numbering in the export, not actual playback. No additional
+ADB calls on logo clicks, no polling, no multiple-group import.

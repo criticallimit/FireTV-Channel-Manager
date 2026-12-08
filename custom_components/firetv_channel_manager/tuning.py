@@ -8,6 +8,7 @@ from time import monotonic
 
 from homeassistant.exceptions import HomeAssistantError
 from .guide_sync import build_preview
+from .inventory import parse_broadcast_export
 
 
 def resolve_guide_id(payload, channel_id):
@@ -34,7 +35,20 @@ def resolve_guide_id(payload, channel_id):
 
 def verified_rows(data):
     if data.get("broadcast_experimental_active"):
-        raise HomeAssistantError("Numerische Senderwahl für experimentelle Broadcast-Liste noch nicht verifiziert.")
+        snapshot = data.get("broadcast_tuning") or {}
+        if not snapshot.get("verified"):
+            raise HomeAssistantError("Keine aktuelle geprüfte Broadcast-Senderliste.")
+        try:
+            raw = base64.b64decode(snapshot["base64"], validate=True)
+            if hashlib.sha256(raw).hexdigest() != snapshot["sha256"]:
+                raise ValueError("checksum")
+            fmt, records = parse_broadcast_export(
+                {"label": snapshot["group"], "channel_count": snapshot["channel_count"]}, raw)
+            if fmt != snapshot["format"]:
+                raise ValueError("format")
+        except (KeyError, ValueError, csv.Error) as exc:
+            raise HomeAssistantError("Geprüfte Broadcast-Senderliste ungültig.") from exc
+        return [["", str(r["number"]), "", r["native_id"], r["name"], "", ""] for r in records]
     verification = data.get("last_verification") or {}
     staged = data.get("staged") or {}
     if not verification.get("verified") or verification.get("expected_sha256") != staged.get("sha256"):

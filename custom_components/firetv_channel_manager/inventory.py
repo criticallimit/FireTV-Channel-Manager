@@ -276,6 +276,12 @@ def broadcast_diagnostic(data):
     if preview:
         lines.append(f"TV Guide: {preview['matched']} / {preview['requested']} zugeordnet; "
                      f"{len(preview['duplicate_slots'])} doppelte Programmplätze.")
+    experimental = data.get("experimental_import")
+    if experimental:
+        lines.append("Experimenteller Import: " + experimental.get("status", "unbekannt"))
+    snapshot = data.get("broadcast_tuning") or {}
+    if snapshot.get("verified"):
+        lines.append("Geprüfte Programmplatzliste für experimentelle Senderwahl: " + str(snapshot["channel_count"]))
     restore = data.get("broadcast_restore_preview")
     if restore:
         lines.append("Originalbestand identisch: " + ("Ja" if restore["same_inventory"] else "Nein"))
