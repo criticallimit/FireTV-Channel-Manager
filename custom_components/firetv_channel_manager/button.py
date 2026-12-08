@@ -8,7 +8,7 @@ from homeassistant.components import persistent_notification
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.storage import Store
-from .guide_sync import prepare, stage, export_paths, read_verified, compare_exports
+from .guide_sync import prepare, stage, export_paths, read_verified, compare_exports, diagnose_saved
 import hashlib
 import base64
 
@@ -301,7 +301,7 @@ class Manager:
                 await asyncio.sleep(2)
                 actual = await read_verified(self, fresh_path)
                 report = compare_exports(expected, actual)
-                data["last_verification"] = {**report, "path": fresh_path, "sha256": hashlib.sha256(actual).hexdigest(), "actual_base64": base64.b64encode(actual).decode("ascii"), "created": datetime.now(timezone.utc).isoformat()}
+                data["last_verification"] = {**report, "path": fresh_path, "sha256": hashlib.sha256(actual).hexdigest(), "actual_base64": base64.b64encode(actual).decode("ascii"), "expected_base64": base64.b64encode(expected).decode("ascii"), "expected_sha256": hashlib.sha256(expected).hexdigest(), "created": datetime.now(timezone.utc).isoformat()}
                 await self.store.async_save(data)
                 diffs = report["differences"]
                 self.notify(f"Frischer TV-Export: {fresh_path}\nSoll: {report['expected_count']} Sender; Ist: {report['actual_count']} Sender.\nDVB-Bestand identisch: {report['same_inventory']}; eindeutige Programmplätze: {report['unique_slots']}.\nAbweichende Plätze: {len(diffs)}.\n" + ("\n".join(diffs[:60]) if diffs else ("Reihenfolge verifiziert." if report["verified"] else "Bestand nicht verifiziert.")) + ("\nWeitere Abweichungen lokal gespeichert." if len(diffs)>60 else ""))
@@ -323,14 +323,14 @@ class Manager:
 
 async def async_setup_entry(hass, entry, async_add_entities):
     manager = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities([ManagerButton(entry, manager, kind) for kind in ("cancel", "status", "guide", "transfer", "original", "import", "verify")])
+    async_add_entities([ManagerButton(entry, manager, kind) for kind in ("cancel", "status", "guide", "transfer", "original", "import", "verify", "diagnose_csv")])
 
 class ManagerButton(ButtonEntity):
     _attr_has_entity_name = True
     def __init__(self, entry, manager, kind):
         self.manager, self.kind = manager, kind
         self._attr_unique_id = f"{entry.entry_id}_{kind}"
-        self._attr_name = {"backup": "HD+ Senderliste sichern", "cancel": "Sicherung abbrechen", "status": "Sicherungsstatus anzeigen", "guide": "TV Guide abgleichen und Original-CSV sichern", "transfer": "TV Guide CSV übertragen", "original": "Original-CSV zur Wiederherstellung übertragen", "import": "Nativen Senderimport öffnen", "verify": "TV-Senderreihenfolge überprüfen"}[kind]
+        self._attr_name = {"backup": "HD+ Senderliste sichern", "cancel": "Sicherung abbrechen", "status": "Sicherungsstatus anzeigen", "guide": "TV Guide abgleichen und Original-CSV sichern", "transfer": "TV Guide CSV übertragen", "original": "Original-CSV zur Wiederherstellung übertragen", "import": "Nativen Senderimport öffnen", "verify": "TV-Senderreihenfolge überprüfen", "diagnose_csv": "CSV-Diagnose anzeigen"}[kind]
         self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Fire TV Channel Manager", manufacturer="Fire TV", model="HD+ Senderverwaltung")
     async def async_press(self):
         m = self.manager
@@ -352,6 +352,8 @@ class ManagerButton(ButtonEntity):
                     if self.kind == "transfer":
                         await prepare(m, notify=False)
                     await stage(m, original=self.kind == "original")
+                elif self.kind == "diagnose_csv":
+                    await diagnose_saved(m)
                 elif self.kind == "verify":
                     m.cancel = False
                     await m.with_power(m.verify_order)
