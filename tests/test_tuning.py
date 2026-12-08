@@ -985,3 +985,33 @@ class PlaybackReaderRecoveryTests(unittest.IsolatedAsyncioTestCase):
         manager.command.return_value = self.raw(self.sections("", clock="1796749255", power="Asleep"))
         self.assertEqual((await reader.read())["status"], "off")
         self.assertNotIn(PLAYBACK_CACHE, state)
+
+
+class ProgrammeAliasTests(unittest.TestCase):
+    def payload(self):
+        item = {"title": "Das perfekte Dinner", "start": "2026-12-08T19:00:00+01:00",
+                "end": "2026-12-08T20:15:00+01:00"}
+        return {"country": "de", "main_channel_ids": ["vox"], "custom_channel_ids": ["de:vox"],
+                "channels": [{"id": "vox", "name": "VOX", "programs": [item]},
+                             {"id": "de:vox", "source_country": "de", "source_channel_id": "vox",
+                              "name": "VOX", "programs": [dict(item)]}]}
+
+    def test_main_and_personal_alias_same_station(self):
+        from datetime import datetime
+        from fcm_test.programme import select_programme
+        now = datetime.fromisoformat("2026-12-08T19:41:00+01:00")
+        payload = self.payload()
+        self.assertEqual(select_programme(payload, "VOX HD", now)["title"], "Das perfekte Dinner")
+        payload["channels"][0]["programs"] = []
+        self.assertEqual(select_programme(payload, "VOX HD", now)["title"], "Das perfekte Dinner")
+
+    def test_other_country_or_conflicting_programmes_still_ambiguous(self):
+        from datetime import datetime
+        from fcm_test.programme import select_programme
+        now = datetime.fromisoformat("2026-12-08T19:41:00+01:00")
+        payload = self.payload()
+        payload["channels"][1]["source_country"] = "at"
+        self.assertIsNone(select_programme(payload, "VOX HD", now))
+        payload = self.payload()
+        payload["channels"][1]["programs"][0]["title"] = "Other programme"
+        self.assertIsNone(select_programme(payload, "VOX HD", now))

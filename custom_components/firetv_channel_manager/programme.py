@@ -23,22 +23,40 @@ def select_programme(payload, name, now):
         if neutral == key:
             return None
         exact = [ch for ch in channels if normalize(ch.get("name")) == neutral]
-    if len(exact) != 1:
+    # TV Guide returns main stations and country-prefixed personal copies
+    # in the same response. Collapse only aliases of the SAME source.
+    def identity(channel):
+        channel_id = str(channel.get("id") or "")
+        source_id = channel.get("source_channel_id")
+        country = channel.get("source_country")
+        if source_id and country:
+            return str(country), str(source_id)
+        if ":" in channel_id:
+            return tuple(channel_id.split(":", 1))
+        return str(payload.get("country") or ""), channel_id
+
+    groups = {}
+    for channel in exact:
+        groups.setdefault(identity(channel), []).append(channel)
+    if len(groups) != 1:
         return None
-    channel = exact[0]
-    matches = []
-    for item in channel.get("programs", []):
-        try:
-            start = datetime.fromisoformat(item["start"])
-            end = datetime.fromisoformat(item["end"])
-            title = item["title"]
-            if (start.tzinfo is not None and end.tzinfo is not None and
-                    start <= now < end and isinstance(title, str) and title.strip()):
-                matches.append({"title": title.strip(), "programme_start": start.isoformat(),
-                                "programme_end": end.isoformat(), "guide_channel_id": channel.get("id")})
-        except (KeyError, TypeError, ValueError):
-            continue
-    return matches[0] if len(matches) == 1 else None
+    aliases = next(iter(groups.values()))
+    matches = {}
+    for channel in aliases:
+        for item in channel.get("programs", []):
+            try:
+                start = datetime.fromisoformat(item["start"])
+                end = datetime.fromisoformat(item["end"])
+                title = item["title"]
+                if (start.tzinfo is not None and end.tzinfo is not None and
+                        start <= now < end and isinstance(title, str) and title.strip()):
+                    key = (title.strip(), start.astimezone(timezone.utc), end.astimezone(timezone.utc))
+                    matches.setdefault(key, {"title": title.strip(), "programme_start": start.isoformat(),
+                                             "programme_end": end.isoformat(), "guide_channel_id": aliases[0].get("id")})
+            except (KeyError, TypeError, ValueError):
+                continue
+    return next(iter(matches.values())) if len(matches) == 1 else None
+
 
 
 class CurrentProgrammeReader:
