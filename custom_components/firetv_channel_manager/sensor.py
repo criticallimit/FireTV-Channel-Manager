@@ -55,20 +55,27 @@ class PlaybackCoordinator(DataUpdateCoordinator):
         self._programme_cancel = None
         self._programme_generation = 0
         self.monitor = EventMonitor(getattr(manager, 'transport', None), self._event_received,
-                                    self._event_lost, self.reader.metrics)
+                                    self._event_lost, self.reader.metrics, on_ready=self._event_ready)
 
     async def _async_update_data(self):
         try:
             report = await self.reader.read()
             status = report.get("status")
-            if status in ("live_tv", "unknown_channel"):
+            if status == "busy" and self.data is not None:
+                # A concurrent command is not evidence that the TV changed.
+                # Keep the last published report; explicit control will refresh.
+                self.reader.metrics["stream_verified"] = self.monitor.verified
+                return self.data
+            if status in ("live_tv", "unknown_channel", "off", "not_live_tv", "not_broadcast"):
+                # Keep the listener connected in reachable standby and other
+                # apps, so that waking/returning to Live TV can trigger it.
                 self.monitor.start(self._start_stream, self.reader.last_device_clock)
+            if status in ("live_tv", "unknown_channel"):
                 verified = self.monitor.confirm(self.reader.tracker.last_event)
                 self.update_interval = timedelta(seconds=live_poll_seconds(verified))
             else:
-                if status != "busy":
-                    self.monitor.stop()
                 self.update_interval = timedelta(seconds=poll_seconds(report))
+            self.reader.metrics["stream_ready"] = self.monitor.ready
             self.reader.metrics["stream_verified"] = self.monitor.verified
             self._publish_position(report)
             # Sender/slot and TV Guide highlight must not wait for EPG or
@@ -95,7 +102,7 @@ class PlaybackCoordinator(DataUpdateCoordinator):
             self.update_interval = timedelta(seconds=60)
             self.monitor.stop()
             self._cancel_programme()
-            self._publish_position({})
+            self._publish_position({"status": "unavailable"})
             self.programme_reader.clear()
             raise UpdateFailed(str(exc)) from exc
 
@@ -112,14 +119,22 @@ class PlaybackCoordinator(DataUpdateCoordinator):
             self.request_after_control()
 
     @callback
+    def _event_ready(self):
+        # The stream's startup marker is not a tuner confirmation. Reconcile
+        # retained history once to bridge startup/reconnect races.
+        if not self._control_closed and self._control_refresh_cancel is None:
+            self.request_after_control(reconcile=True)
+
+    @callback
     def _event_lost(self):
         self.reader.metrics["stream_verified"] = False
+        self.reader.metrics["stream_ready"] = False
         if self._control_closed:
             return
         if (getattr(self.manager, "playback_report", {}) or {}).get("status") in ("live_tv", "unknown_channel"):
             self.update_interval = SCAN_INTERVAL
             if self._control_refresh_cancel is None:
-                self.request_after_control()
+                self.request_after_control(reconcile=True)
 
     @callback
     def _cancel_programme(self):
@@ -131,10 +146,12 @@ class PlaybackCoordinator(DataUpdateCoordinator):
     @callback
     def _schedule_programme(self, report, programme):
         self._cancel_programme()
-        if self._control_closed or report.get("status") != "live_tv" or not programme:
+        if self._control_closed or report.get("status") != "live_tv":
             return
-        delay = max(1.0, (datetime.fromisoformat(programme["programme_end"]) -
-                          datetime.now(timezone.utc)).total_seconds() + 0.1)
+        # Missing EPG is retried locally; never query the TV for programme data.
+        delay = (max(1.0, (datetime.fromisoformat(programme["programme_end"]) -
+                           datetime.now(timezone.utc)).total_seconds() + 0.1)
+                 if programme else 60.0)
         generation = self._programme_generation
         baseline = position(report)
         @callback
@@ -164,12 +181,12 @@ class PlaybackCoordinator(DataUpdateCoordinator):
             self._schedule_programme(report, programme)
 
     @callback
-    def request_after_control(self, expected_number=None):
+    def request_after_control(self, expected_number=None, *, reconcile=False):
         if self._control_closed:
             return
         self.cancel_control_refresh()
         baseline = position(self.manager.playback_report if hasattr(self.manager, "playback_report") else {})
-        self._schedule_control_refresh(self._control_generation, baseline, expected_number, 0, 1.0)
+        self._schedule_control_refresh(self._control_generation, baseline, expected_number, 0, 1.0, reconcile)
 
     @callback
     def cancel_control_refresh(self):
@@ -186,7 +203,7 @@ class PlaybackCoordinator(DataUpdateCoordinator):
         self.monitor.stop()
 
     @callback
-    def _schedule_control_refresh(self, generation, baseline, expected_number, attempt, delay):
+    def _schedule_control_refresh(self, generation, baseline, expected_number, attempt, delay, reconcile=False):
         if self._control_closed or generation != self._control_generation:
             return
         @callback
@@ -195,16 +212,16 @@ class PlaybackCoordinator(DataUpdateCoordinator):
                 return
             self._control_refresh_cancel = None
             self.entry.async_create_background_task(
-                self.hass, self._after_control(generation, baseline, expected_number, attempt),
+                self.hass, self._after_control(generation, baseline, expected_number, attempt, reconcile),
                 name=f"{DOMAIN}_{self.entry_id}_control_refresh")
         self._control_refresh_cancel = async_call_later(self.hass, delay, fire)
 
-    async def _after_control(self, generation, baseline, expected_number, attempt):
+    async def _after_control(self, generation, baseline, expected_number, attempt, reconcile=False):
         if self._control_closed or generation != self._control_generation:
             return
         # The public async_refresh method serializes with normal polling,
         # but bypasses the default 10-second request debounce.
-        if not confirmed(self.manager.playback_report if hasattr(self.manager, "playback_report") else {},
+        if reconcile or not confirmed(self.manager.playback_report if hasattr(self.manager, "playback_report") else {},
                          baseline, expected_number):
             await self.async_refresh()
         if self._control_closed or generation != self._control_generation:
@@ -212,11 +229,16 @@ class PlaybackCoordinator(DataUpdateCoordinator):
         report = getattr(self.manager, "playback_report", {})
         # Stop on actual tuner confirmation. A channel can take a few seconds
         # to settle; make at most two further reads for this control request.
-        if not confirmed(report, baseline, expected_number) and attempt < 2:
-            self._schedule_control_refresh(generation, baseline, expected_number, attempt + 1, 1.5)
+        retry = (report.get("status") in ("busy", "unknown", "unknown_channel") if reconcile
+                 else not confirmed(report, baseline, expected_number))
+        if retry and attempt < 2:
+            self._schedule_control_refresh(generation, baseline, expected_number, attempt + 1, 1.5, reconcile)
 
     def _publish_position(self, report):
         self.manager.playback_report = report
+        power_callback = getattr(self.manager, "power_observed", None)
+        if power_callback is not None:
+            power_callback(report)
         callback = getattr(self.manager, "programme_observed", None)
         if callback is not None:
             callback(report)

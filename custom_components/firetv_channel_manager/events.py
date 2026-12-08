@@ -1,9 +1,29 @@
 """Read-only, separate ADB event connection; never shares the control lock."""
 import asyncio
+import re
 from time import monotonic
 from .playback import NATIVE_EVENT
 
-EVENT_COMMAND = "logcat -v epoch tvsdk_HbbTvTisSession:I '*:S'"
+# The Android event tags are triggers, not authoritative power/source states.
+# Do not assume that a vendor firmware emits all of them.
+EVENT_COMMAND = (
+    "echo FCM_STREAM_READY; exec logcat -b main -b system -b events -v epoch "
+    "tvsdk_HbbTvTisSession:I power_screen_state:I power_screen_broadcast_done:I "
+    "wm_resume_activity:I wm_pause_activity:I am_resume_activity:I am_pause_activity:I '*:S'"
+)
+LIFECYCLE_EVENT = re.compile(
+    r"^\s*(\d{9,}(?:\.\d+)?)\s+\d+\s+\d+\s+[VDIWEF]\s+"
+    r"(power_screen_state|power_screen_broadcast_done|wm_resume_activity|wm_pause_activity|"
+    r"am_resume_activity|am_pause_activity)\s*:\s*(.*)$")
+
+
+def lifecycle_stamp(line):
+    match = LIFECYCLE_EVENT.fullmatch(line)
+    if not match:
+        return None
+    if match[2].startswith(("wm_", "am_")) and "com.amazon.tv.livetv" not in match[3]:
+        return None
+    return float(match[1])
 
 
 class EventLines:
@@ -21,10 +41,12 @@ class EventLines:
 
 
 class EventMonitor:
-    def __init__(self, transport, on_event, on_lost, metrics):
+    def __init__(self, transport, on_event, on_lost, metrics, on_ready=None):
         self.transport = transport
         self.on_event = on_event
         self.on_lost = on_lost
+        self.on_ready = on_ready
+        self.ready = False
         self.metrics = metrics
         self.task = None
         self.verified = False
@@ -39,6 +61,7 @@ class EventMonitor:
         if monotonic() < self.retry_after:
             return
         self.verified = False
+        self.ready = False
         self.pending_stamp = None
         self.task = create_task(self.run(baseline))
 
@@ -46,6 +69,7 @@ class EventMonitor:
         if self.task is not None and not self.task.done():
             self.task.cancel()
         self.verified = False
+        self.ready = False
         self.pending_stamp = None
 
     def confirm(self, stamp):
@@ -58,11 +82,24 @@ class EventMonitor:
     async def run(self, baseline):
         lines = EventLines()
         seen = baseline
+        lifecycle_seen = baseline
         try:
             async for chunk in self.transport.event_chunks(EVENT_COMMAND):
                 for line in lines.feed(chunk):
+                    if line == "FCM_STREAM_READY":
+                        if not self.ready:
+                            self.ready = True
+                            self.metrics["stream_connections"] = self.metrics.get("stream_connections", 0) + 1
+                            if self.on_ready is not None:
+                                self.on_ready()
+                        continue
                     match = NATIVE_EVENT.fullmatch(line)
                     if match is None:
+                        stamp = lifecycle_stamp(line)
+                        if stamp is not None and stamp > lifecycle_seen:
+                            lifecycle_seen = stamp
+                            self.metrics["lifecycle_events"] = self.metrics.get("lifecycle_events", 0) + 1
+                            self.on_event()
                         continue
                     stamp = float(match[1])
                     if stamp <= seen:
@@ -77,6 +114,7 @@ class EventMonitor:
             self.metrics["stream_failures"] = self.metrics.get("stream_failures", 0) + 1
         finally:
             self.verified = False
+            self.ready = False
             self.pending_stamp = None
             self.retry_after = monotonic() + 60
             self.on_lost()

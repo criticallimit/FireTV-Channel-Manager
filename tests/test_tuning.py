@@ -1332,3 +1332,50 @@ class PassiveEventTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reader.feed(b" line\r\nnext\n"), ["first line", "next"])
         reader.feed(b"x" * 40000)
         self.assertEqual(reader.buffer, b"")
+
+
+class LifecycleEventTests(unittest.IsolatedAsyncioTestCase):
+    async def test_ready_and_power_events_after_startup(self):
+        import asyncio
+        from fcm_test.events import EventMonitor
+        ready, events, lost = [], [], []
+        release = asyncio.Event()
+        async def chunks(command):
+            yield b"FCM_STREAM_READY\n"
+            yield b"1796759200.000 1 1 I power_screen_state: [0,1,0,0,0]\n"
+            yield b"1796759230.000 1 1 I power_screen_state: [1,1,0,0,0]\n"
+            yield b"1796759231.000 1 1 I wm_resume_activity: [0,1,2,com.example/.Other]\n"
+            yield b"1796759232.000 1 1 I wm_resume_activity: [0,1,2,com.amazon.tv.livetv/.TvChannelsPlayerActivity]\n"
+            await release.wait()
+        monitor = EventMonitor(types.SimpleNamespace(event_chunks=chunks),
+                               lambda: events.append(1), lambda: lost.append(1), {},
+                               on_ready=lambda: ready.append(1))
+        monitor.start(asyncio.create_task, 1796759220)
+        await asyncio.sleep(0)
+        self.assertEqual(ready, [1])
+        self.assertEqual(events, [1, 1])
+        self.assertTrue(monitor.ready)
+        self.assertFalse(monitor.verified)
+        release.set()
+        await monitor.task
+        self.assertEqual(lost, [1])
+        self.assertFalse(monitor.ready)
+        self.assertFalse(monitor.verified)
+
+    def test_wake_can_recover_event_since_last_inactive_snapshot(self):
+        from fcm_test.playback import PlaybackTracker
+        fixture = NativeTunerEventTests()
+        tracker = PlaybackTracker()
+        tracker.update(fixture.sections("", power="mWakefulness=Asleep"))
+        event = fixture.native("1796759220.807", "kabel eins HD", 92)
+        sections = fixture.sections(event, clock="1796759260")
+        self.assertEqual(tracker.update(sections, since=1796759210)["name"], "kabel eins HD")
+        other = PlaybackTracker()
+        self.assertEqual(other.update(sections, since=1796759230)["status"], "unknown_channel")
+
+    def test_stream_command_includes_android_event_buffers(self):
+        from fcm_test.events import EVENT_COMMAND
+        import subprocess
+        subprocess.run(["sh", "-n"], input=EVENT_COMMAND, text=True, check=True)
+        self.assertIn("-b events", EVENT_COMMAND)
+        self.assertIn("power_screen_state:I", EVENT_COMMAND)
