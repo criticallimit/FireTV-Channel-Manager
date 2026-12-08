@@ -9,7 +9,10 @@ from .button import Manager
 DOMAIN = "firetv_channel_manager"
 PLATFORMS = [Platform.BUTTON, Platform.SWITCH]
 
-async def async_setup(hass, config):
+def _register_tune_service(hass):
+    if hass.services.has_service(DOMAIN, "tune_channel"):
+        return
+
     async def handle_tune(call):
         managers = list(hass.data.get(DOMAIN, {}).values())
         entity_id = call.data.get("entity_id")
@@ -25,8 +28,7 @@ async def async_setup(hass, config):
                            vol.Optional("entity_id"): str}),
         supports_response=SupportsResponse.OPTIONAL,
     )
-    return True
-
+    
 
 async def async_setup_entry(hass, entry):
     registry = er.async_get(hass)
@@ -40,10 +42,13 @@ async def async_setup_entry(hass, entry):
     except Exception:
         hass.data[DOMAIN].pop(entry.entry_id, None)
         raise
+    _register_tune_service(hass)
     return True
 
 async def async_unload_entry(hass, entry):
     if await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
         hass.data[DOMAIN].pop(entry.entry_id, None)
+        if not hass.data[DOMAIN]:
+            hass.services.async_remove(DOMAIN, "tune_channel")
         return True
     return False
