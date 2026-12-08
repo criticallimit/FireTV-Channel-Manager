@@ -42,12 +42,45 @@ CURRENT_COMMAND = (
     "echo FCM_TUNER; dumpsys tv_input | sed -n '/sessionStateMap:/,/mainSessionToken:/p' | "
     "grep -E 'SessionState@|inputId:|sessionId:|callingPid:|sessionToken:|mainSessionToken:|currentChannel(Name|Number|Uri):' | head -n 60; "
     "echo FCM_MEDIA; date +%s; pidof com.amazon.tv.livetv; "
-    "echo FCM_TUNE_EVENTS; logcat -d -t 200 -v epoch -s StationTuner:V '*:S' 2>/dev/null; "
+    "echo FCM_TUNE_EVENTS; logcat -d -t 3000 -v epoch -s tvsdk_HbbTvTisSession:I StationTuner:V '*:S' 2>/dev/null; "
     "echo FCM_END"
 )
 LIVE = re.compile(r"com\.amazon\.tv\.livetv/\.TvChannelsPlayerActivity(?:Alias)?(?:[\s}]|$)")
 EVENT = re.compile(r"^\s*(\d{9,}(?:\.\d+)?)\s+(\d+)\s+\d+\s+[VDIWEF]\s+StationTuner\s*:\s*Tune to\s+(.+?)\s*$")
 INPUT_KIND = {"satellite": "satellite", "cable": "cable", "terrestrial": "terrestrial"}
+
+
+# Verified on the Xiaomi/VEWD tuner: onChannelChanged is emitted by the
+# tuner process, NOT the Amazon Live TV activity's callingPid.
+NATIVE_EVENT = re.compile(
+    r"^\s*(\d{9,}(?:\.\d+)?)\s+\d+\s+\d+\s+[VDIWEF]\s+"
+    r"tvsdk_HbbTvTisSession\s*:\s*onChannelChanged\s+(.+)$")
+NATIVE_TYPE = {"TYPE_DVB_S": "satellite", "TYPE_DVB_S2": "satellite",
+               "TYPE_DVB_C": "cable", "TYPE_DVB_C2": "cable",
+               "TYPE_DVB_T": "terrestrial", "TYPE_DVB_T2": "terrestrial"}
+
+
+def native_channel_event(line, kind):
+    match = NATIVE_EVENT.fullmatch(line)
+    if not match:
+        return None
+    body = match[2]
+    delivery = re.search(r"\btype=(TYPE_DVB_[A-Z0-9]+)\s", body)
+    if not delivery or NATIVE_TYPE.get(delivery[1]) != kind:
+        return None
+    display = re.search(r"\bdisplay_name=(.*?)\s+display_number=(\d+)(?:,|\s|$)", body)
+    if not display or not display[1].strip() or int(display[2]) < 1:
+        return None
+    if "service_type=SERVICE_TYPE_AUDIO_VIDEO" not in body:
+        return None
+    result = {"name": display[1].strip(), "number": int(display[2]),
+              "source": "tuner_reported_selection"}
+    # Optional native identity fields, not needed to map the display number.
+    for field in ("service_id", "original_network_id", "transport_stream_id"):
+        value = re.search(r"\b" + field + r"=(\d+)(?:\s|$)", body)
+        if value:
+            result[field] = int(value[1])
+    return float(match[1]), result
 
 
 def current_session(sections):
@@ -94,8 +127,11 @@ class PlaybackTracker:
         self.session = None
         self.last = None
         self.last_event = None
+        self.watermark = None
 
     def reset(self):
+        if self.last_event is not None:
+            self.watermark = max(self.watermark or 0, self.last_event)
         self.session = self.last = self.last_event = None
 
     def update(self, sections, rows=()):
@@ -116,23 +152,27 @@ class PlaybackTracker:
             now = int(clock[0]) if clock and clock[0].isdigit() else None
             process_ids = set(clock[1].split()) if len(clock) > 1 else set()
             matches = []
-            if now is not None and session["pid"] in process_ids:
+            if now is not None:
                 for line in sections["tune_events"].splitlines():
+                    native = native_channel_event(line, session["kind"])
+                    if native is not None:
+                        matches.append(native)
+                        continue
                     match = EVENT.fullmatch(line)
-                    if match and match[2] == session["pid"]:
-                        matches.append((float(match[1]), match[3].strip()))
+                    if match and match[2] == session["pid"] and session["pid"] in process_ids:
+                        name = match[3].strip()
+                        exact = [row for row in rows if row[4] == name]
+                        result = ({"name": name, "number": int(exact[0][1]),
+                                   "source": "tuner_reported_selection"}
+                                  if len(exact) == 1 else None)
+                        matches.append((float(match[1]), result))
             if matches:
-                stamp, name = max(matches, key=lambda x: x[0])
-                # On initial acquisition only accept a recent event. While
-                # tracking this session, accept newer events, not old logs.
-                if 0 <= now - stamp <= 30 and (self.last_event is None or stamp > self.last_event):
+                stamp, result = max(matches, key=lambda x: x[0])
+                # The TV clock is integer seconds; tolerate rounding by one
+                # second. Do not initialize a new session from old log data.
+                if -1 <= now - stamp <= 30 and (self.last_event is None or stamp > self.last_event) and (self.watermark is None or stamp > self.watermark):
                     self.last_event = stamp
-                    exact = [row for row in rows if row[4] == name]
-                    if len(exact) == 1:
-                        self.last = {"name": name, "number": int(exact[0][1]),
-                                     "source": "tuner_reported_selection"}
-                    else:
-                        self.last = None
+                    self.last = result
             if self.last and self.last.get("source") == "active_session":
                 self.last = None
         result = dict(self.last or {"name": None})

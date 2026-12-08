@@ -711,3 +711,45 @@ class CurrentChannelTrackerTests(unittest.TestCase):
         result = PlaybackTracker().update(sections)
         self.assertEqual(result["name"], "ZDF HD")
         self.assertEqual(result["source"], "active_session")
+
+
+class NativeTunerEventTests(CurrentChannelTrackerTests):
+    def native(self, stamp="1796749199.555", name="ZDF HD", number=2, delivery="TYPE_DVB_S2"):
+        # Real event format supplied by the Xiaomi Fire TV diagnostic.
+        return (f"{stamp} 2158 2158 I tvsdk_HbbTvTisSession: onChannelChanged "
+                "service_id=11110 description= locked=0 internal_provider_flag1=0 "
+                "browsable=1 searchable=1 internal_provider_id=ccid://S-.1.1011.11110.65534.2 "
+                f"video_format=VIDEO_FORMAT_1080P type={delivery} "
+                'internal_provider_data={"networkId":1,"shortServiceName":"ZDF HD","signalQualityIndex":100} '
+                "service_type=SERVICE_TYPE_AUDIO_VIDEO original_network_id=1 transport_stream_id=1011 "
+                f"display_name={name} display_number={number}, quiet: 0, replaced null")
+
+    def test_real_native_event_independent_of_livetv_pid_and_csv(self):
+        from fcm_test.playback import PlaybackTracker, CURRENT_COMMAND
+        tracker = PlaybackTracker()
+        result = tracker.update(self.sections(self.native()))
+        self.assertEqual(result["name"], "ZDF HD")
+        self.assertEqual(result["number"], 2)
+        self.assertEqual(result["service_id"], 11110)
+        self.assertEqual(result["reception"], "satellite")
+        self.assertEqual(result["source"], "tuner_reported_selection")
+        self.assertIn("tvsdk_HbbTvTisSession:I", CURRENT_COMMAND)
+        self.assertEqual(tracker.update(self.sections(self.native(), clock="1796749260"))["name"], "ZDF HD")
+        result = tracker.update(self.sections(self.native("1796749261.555", "RTL HD", 3), clock="1796749262"))
+        self.assertEqual(result["name"], "RTL HD")
+        self.assertEqual(result["number"], 3)
+        self.assertIsNone(tracker.update(self.sections(self.native("1796749261.555", "RTL HD", 3), clock="1796749263", session="other"))["name"])
+
+    def test_wrong_delivery_stale_or_invalid_native_event(self):
+        from fcm_test.playback import PlaybackTracker
+        for line in (self.native(delivery="TYPE_DVB_T2"),
+                     self.native(stamp="1796749000.555"),
+                     self.native(number=-1)):
+            self.assertIsNone(PlaybackTracker().update(self.sections(line))["name"])
+
+    def test_current_channel_lost_when_leaving_live_tv(self):
+        from fcm_test.playback import PlaybackTracker
+        tracker = PlaybackTracker()
+        self.assertEqual(tracker.update(self.sections(self.native()))["name"], "ZDF HD")
+        self.assertIsNone(tracker.update(self.sections(self.native(), activity="mResumedActivity: other.app/.Main"))["name"])
+        self.assertIsNone(tracker.update(self.sections(self.native(), clock="1796749201"))["name"])
