@@ -298,6 +298,8 @@ class Manager:
         staged = data.get("staged")
         if not staged:
             raise HomeAssistantError("Zuerst CSV übertragen.")
+        if not staged.get("original") and not staged.get("native_format"):
+            raise HomeAssistantError("Altes CSV-Format. Bitte TV Guide CSV erneut übertragen.")
         path = staged.get("path", "")
         if not re.fullmatch(r"/storage/[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}/(?:FireTVChannelManager/)?HD\+_channel_order_\d{14}(?:_TVGuide)?\.csv", path):
             raise HomeAssistantError("Ungültiger Importpfad.")
