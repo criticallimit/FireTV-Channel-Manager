@@ -31,3 +31,11 @@ single archive with group labels, expected counts and import capability.
 Unknown layouts remain diagnostic samples; incomplete archives never replace
 the complete original or legacy HD+ backup. Do not stage/import any group
 until non-HD+ native import behavior has been verified on hardware.
+
+## Common TV Guide preview
+
+All complete checksummed native broadcast exports feed a single read-only
+catalog. Provider context remains internal; ambiguous same-quality channels
+are not selected arbitrarily. Cross-group duplicate programme numbers are
+reported, never silently renumbered. A preview is not an import candidate;
+no multi-group native writes are enabled without hardware verification.

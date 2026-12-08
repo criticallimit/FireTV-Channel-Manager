@@ -333,3 +333,25 @@ class BroadcastOverviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(base64.b64decode(result["groups"][1]["base64"]), b"unknown format")
         self.assertEqual(data["broadcast_original"], original)
         self.assertEqual(data["broadcast_latest"], original)
+
+
+    def test_common_catalog_preserves_duplicates_and_refuses_ambiguous_matches(self):
+        from fcm_test.broadcast_plan import plan_broadcast
+        def group(label, raw, count):
+            return {"label": label, "base64": base64.b64encode(raw).decode(),
+                    "sha256": hashlib.sha256(raw).hexdigest(), "expected_count": count}
+        archive = {"complete": True, "expected_count": 4, "groups": [
+            group("HD+", b",1,,a,ZDF HD,DAS1,1\n,2,,b,RTL HD,DAS1,1\n", 2),
+            group("Kabelsender", b",1,,a,ZDF HD,CAB,1\n,3,,c,VOX HD,CAB,1\n", 2)]}
+        guide = [{"id": x.lower(), "name": x} for x in ("ZDF", "RTL", "VOX", "Unknown")]
+        result = plan_broadcast(archive, guide)
+        self.assertEqual(result["count"], 4)
+        self.assertEqual(result["duplicate_slots"], [1])
+        self.assertEqual(result["matched"], 2)
+        self.assertEqual([r["status"] for r in result["entries"]],
+                         ["ambiguous", "matched", "matched", "missing"])
+        self.assertEqual(result["entries"][2]["station"]["group"], "Kabelsender")
+        self.assertFalse(result["import_ready"])
+        archive["groups"][1]["sha256"] = "bad"
+        with self.assertRaises(RuntimeError):
+            plan_broadcast(archive, guide)

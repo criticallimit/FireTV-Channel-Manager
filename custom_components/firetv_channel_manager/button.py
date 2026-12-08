@@ -10,6 +10,7 @@ from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.storage import Store
 from .guide_sync import prepare, stage, export_paths, read_verified, compare_exports, diagnose_saved
 from .controls import REMOTE_KEYS, press_remote_key
+from .broadcast_plan import save_broadcast_preview
 from .inventory import (read_broadcast_overview, require_verified_sync_groups,
                         verify_broadcast_export, configured_broadcast_groups, backup_broadcast_groups)
 import hashlib
@@ -442,8 +443,14 @@ class Manager:
                 raise HomeAssistantError("Wiederherstellung für diese Broadcast-Listen noch nicht verifiziert. Keine Sender verändert.")
             archive = await backup_broadcast_groups(self, overview)
             count = sum(e["verified_count"] or 0 for e in archive["groups"])
-            raise HomeAssistantError(f"Broadcast-Sicherung: {count} von {archive['expected_count']} Sendern geprüft. "
-                                     "Import für diese Empfangsarten noch nicht verifiziert. Keine Sender verändert.")
+            message = f"Broadcast-Sicherung: {count} von {archive['expected_count']} Sendern geprüft."
+            if archive["complete"]:
+                preview = await save_broadcast_preview(self, archive)
+                message += f" TV Guide: {preview['matched']} von {preview['requested']} zugeordnet."
+                if preview["duplicate_slots"]:
+                    message += f" {len(preview['duplicate_slots'])} gruppenübergreifend doppelte Programmplätze."
+            raise HomeAssistantError(message +
+                                     " Import für diese Empfangsarten noch nicht verifiziert. Keine Sender verändert.")
         group = require_verified_sync_groups(overview)
         fresh_path, current = await self.export_current()
         verify_broadcast_export(group, current)
