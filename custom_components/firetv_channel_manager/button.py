@@ -543,7 +543,12 @@ class ManagerButton(ButtonEntity):
             try:
                 if self.kind in ("transfer", "original"):
                     m.cancel = False
-                    await asyncio.wait_for(m.synchronize(original=self.kind == "original"), timeout=900)
+                    try:
+                        await asyncio.wait_for(m.synchronize(original=self.kind == "original"), timeout=900)
+                    finally:
+                        refresh = getattr(m, "programme_refresh", None)
+                        if refresh is not None:
+                            await refresh()
                 elif self.kind == "diagnose_csv":
                     await m.diagnosis()
             except Exception as exc:

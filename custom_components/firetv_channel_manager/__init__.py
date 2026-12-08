@@ -8,7 +8,7 @@ from homeassistant.helpers import entity_registry as er
 from .button import Manager
 
 DOMAIN = "firetv_channel_manager"
-PLATFORMS = [Platform.BUTTON, Platform.SWITCH, Platform.TEXT]
+PLATFORMS = [Platform.BUTTON, Platform.SWITCH, Platform.SELECT]
 
 def _register_tune_service(hass):
     if hass.services.has_service(DOMAIN, "tune_channel"):
@@ -54,6 +54,11 @@ async def async_setup_entry(hass, entry):
     except Exception:
         hass.data[DOMAIN].pop(entry.entry_id, None)
         raise
+    # Remove only the replaced text control, not any other user entities.
+    for item in er.async_entries_for_config_entry(registry, entry.entry_id):
+        if (item.platform == DOMAIN and item.domain == "text"
+                and item.unique_id == f"{entry.entry_id}_programme_number"):
+            registry.async_remove(item.entity_id)
     _register_tune_service(hass)
     return True
 

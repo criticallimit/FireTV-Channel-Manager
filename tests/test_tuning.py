@@ -488,3 +488,58 @@ class BroadcastOverviewTests(unittest.IsolatedAsyncioTestCase):
         files = {f["group"]: base64.b64decode(f["candidate_base64"]) for f in result["groups"]}
         self.assertEqual(files["HD+"], b",2,,a,ZDF HD,DAS1,1\n,3,,b,RTL HD,DAS1,1\n")
         self.assertEqual(files["Terrestrische Sender"], b"1;VOX HD;8468-16385-16900\r\n4;NITRO HD;8468-16385-16901\r\n")
+
+
+class ProgrammeDropdownTests(unittest.IsolatedAsyncioTestCase):
+    async def test_dropdown_defaults_to_one_and_uses_verified_slots(self):
+        import asyncio
+        from unittest.mock import AsyncMock, patch
+        # Minimal HA entity stubs for the custom platform lifecycle.
+        components = types.ModuleType("homeassistant.components")
+        select_module = types.ModuleType("homeassistant.components.select")
+        helpers = types.ModuleType("homeassistant.helpers")
+        entity_module = types.ModuleType("homeassistant.helpers.entity")
+        class Entity:
+            async def async_added_to_hass(self):
+                pass
+            async def async_will_remove_from_hass(self):
+                pass
+            def async_write_ha_state(self):
+                pass
+        select_module.SelectEntity = Entity
+        entity_module.DeviceInfo = dict
+        modules = {"homeassistant.components": components,
+                   "homeassistant.components.select": select_module,
+                   "homeassistant.helpers": helpers,
+                   "homeassistant.helpers.entity": entity_module}
+        with patch.dict(sys.modules, modules):
+            from fcm_test.select import ProgrammeSelect
+            raw = b",1,,a,Das Erste HD,DAS1,1\n,6,,b,ZDF HD,DAS1,1\n,1049,,c,Other,DAS1,1\n"
+            digest = hashlib.sha256(raw).hexdigest()
+            data = {"staged": {"sha256": digest}, "last_verification": {
+                "verified": True, "sha256": digest, "expected_sha256": digest,
+                "actual_base64": base64.b64encode(raw).decode()}}
+            manager = types.SimpleNamespace(lock=asyncio.Lock(), cancel=False,
+                store=types.SimpleNamespace(async_load=AsyncMock(return_value=data)),
+                command=AsyncMock(return_value="SENT"))
+            entity = ProgrammeSelect(types.SimpleNamespace(entry_id="test"), manager)
+            await entity.refresh(write=False)
+            self.assertEqual(entity._attr_current_option, "1")
+            self.assertEqual(entity._attr_options, ["1", "6", "1049"])
+            self.assertTrue(entity._attr_available)
+            manager.command.assert_not_awaited()
+            await entity.async_added_to_hass()
+            self.assertEqual(manager.programme_refresh, entity.refresh)
+            await entity.async_select_option("6")
+            self.assertEqual(entity._attr_current_option, "6")
+            manager.command.assert_awaited_once()
+            with self.assertRaises(RuntimeError):
+                await entity.async_select_option("7")
+            manager.command.assert_awaited_once()
+            manager.store.async_load.return_value = {}
+            await entity.refresh()
+            self.assertFalse(entity._attr_available)
+            self.assertEqual(entity._attr_current_option, "1")
+            manager.command.assert_awaited_once()
+            await entity.async_will_remove_from_hass()
+            self.assertIsNone(manager.programme_refresh)

@@ -105,3 +105,13 @@ in HA storage. This is a preview only: common numbering and cross-group
 import behavior remain unverified, so no multi-group import is authorized.
 Beta 3 also includes the previously tested experimental single-group tuning
 snapshot changes. Stable 0.1.25 remains unchanged.
+
+## Beta 4 programme selection
+
+Replace the old text input with a native Home Assistant select entity. Show
+programme 1 initially when it exists; otherwise choose the first real slot.
+List only verified programme numbers in numeric order. Startup and refresh
+never tune the TV; explicit selection uses the existing fast command. After
+sync or restore refresh from local storage, without ADB polling. The old text
+entity is removed; its domain changes to select, so any explicit dashboard
+or automation references to the old text entity need updating.
