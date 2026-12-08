@@ -1,0 +1,17 @@
+name: Channel tuning tests
+on:
+  push:
+    branches:
+      - feature/verified-channel-tuning
+  pull_request:
+    paths:
+      - 'custom_components/firetv_channel_manager/**'
+      - 'tests/test_tuning.py'
+      - '.github/workflows/tuning-tests.yml'
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python -m compileall -q custom_components
+      - run: python -m unittest discover -s tests -p test_tuning.py -v

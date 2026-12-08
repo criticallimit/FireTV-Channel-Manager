@@ -1,9 +1,32 @@
+import voluptuous as vol
 from homeassistant.const import Platform
+from homeassistant.core import SupportsResponse
+from homeassistant.exceptions import HomeAssistantError
+from .tuning import tune_channel
 from homeassistant.helpers import entity_registry as er
 from .button import Manager
 
 DOMAIN = "firetv_channel_manager"
 PLATFORMS = [Platform.BUTTON, Platform.SWITCH]
+
+async def async_setup(hass, config):
+    async def handle_tune(call):
+        managers = list(hass.data.get(DOMAIN, {}).values())
+        entity_id = call.data.get("entity_id")
+        if entity_id:
+            managers = [m for m in managers if m.entity == entity_id]
+        if len(managers) != 1:
+            raise HomeAssistantError("Fire TV nicht eindeutig konfiguriert.")
+        return await tune_channel(managers[0], call.data["channel_id"])
+
+    hass.services.async_register(
+        DOMAIN, "tune_channel", handle_tune,
+        schema=vol.Schema({vol.Required("channel_id"): vol.All(str, vol.Length(min=1, max=512)),
+                           vol.Optional("entity_id"): str}),
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    return True
+
 
 async def async_setup_entry(hass, entry):
     registry = er.async_get(hass)
