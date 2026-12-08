@@ -78,10 +78,12 @@ class CurrentProgrammeReader:
             return None
         key = (name, report.get("reception"))
         tick = monotonic()
-        if self.key == key and self.checked is not None and tick - self.checked < 60:
-            if self.result is None:
+        if self.key == key and self.checked is not None:
+            if self.result is None and tick - self.checked < 60:
                 return None
-            if now < datetime.fromisoformat(self.result["programme_end"]):
+            if (self.result is not None and tick - self.checked < 300
+                    and datetime.fromisoformat(self.result["programme_start"]) <= now
+                    < datetime.fromisoformat(self.result["programme_end"])):
                 return self.result
         self.key, self.checked, self.result = key, tick, None
         try:

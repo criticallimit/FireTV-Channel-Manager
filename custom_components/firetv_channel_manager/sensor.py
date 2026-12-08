@@ -31,7 +31,7 @@ class PlaybackCoordinator(DataUpdateCoordinator):
     def __init__(self, hass, entry, manager):
         super().__init__(hass, _LOGGER, config_entry=entry,
                          name=f"{DOMAIN}_{entry.entry_id}_playback",
-                         update_interval=SCAN_INTERVAL)
+                         update_interval=SCAN_INTERVAL, always_update=False)
         self.manager = manager
         self.reader = PlaybackReader(manager)
         self.programme_reader = CurrentProgrammeReader(hass)
