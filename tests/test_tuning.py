@@ -552,7 +552,7 @@ class ProgrammeNumberTests(unittest.IsolatedAsyncioTestCase):
             manager.store.async_load.return_value = {}
             await entity.refresh()
             self.assertFalse(entity._attr_available)
-            self.assertEqual(entity._attr_native_value, 1)
+            self.assertIsNone(entity._attr_native_value)
             manager.command.assert_awaited_once()
             await entity.async_will_remove_from_hass()
             self.assertIsNone(manager.programme_refresh)
