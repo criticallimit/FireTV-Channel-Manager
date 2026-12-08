@@ -237,6 +237,62 @@ class Manager:
                 await asyncio.sleep(1)
         raise HomeAssistantError("HD+-Senderliste nach Navigation nicht erkannt")
 
+    async def start_import_trace(self, staged):
+        stamp = (await self.command("date '+%m-%d %H:%M:%S.000'")).strip()
+        if not re.fullmatch(r"\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}", stamp):
+            raise HomeAssistantError("TV-Zeit für Importprotokoll nicht verfügbar.")
+        data = await self.store.async_load() or {}
+        data["import_trace"] = {"start": stamp, "path": staged["path"], "sha256": staged["sha256"], "created": datetime.now(timezone.utc).isoformat(), "dialog": [], "status": "started"}
+        await self.store.async_save(data)
+
+    async def capture_import_trace(self, dialog=None, status=None):
+        data = await self.store.async_load() or {}
+        trace = data.get("import_trace")
+        if not trace:
+            return None
+        stamp = trace.get("start", "")
+        if not re.fullmatch(r"\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}", stamp):
+            return trace
+        if dialog is not None:
+            trace["dialog"] = dialog
+        if status is not None:
+            trace["status"] = status
+        pattern = "Importing file|Import successful|Import failed|importCsv|importStationPreferences|Failed to parse line|No valid data to import|No selected stationGroup|ChannelListImport|ImportStationList|hasDuplicateNumber"
+        try:
+            raw = await self.command("logcat -d -v threadtime -T " + shlex.quote(stamp) + " 2>/dev/null | grep -iE " + shlex.quote(pattern) + " | tail -n 100; echo TRACE_END")
+            if not raw.rstrip().endswith("TRACE_END"):
+                trace["log_error"] = "Keine vollständige ADB-Antwort."
+            else:
+                trace["logs"] = raw.rstrip().rsplit("TRACE_END", 1)[0].strip()
+                trace.pop("log_error", None)
+        except Exception as exc:
+            trace["log_error"] = str(exc)
+        trace["captured"] = datetime.now(timezone.utc).isoformat()
+        await self.store.async_save(data)
+        return trace
+
+    @staticmethod
+    def trace_text(trace):
+        if not trace:
+            return "Noch kein Importprotokoll vorhanden."
+        lines = ["Importprotokoll", "Soll-Datei: " + trace["path"], "Status: " + trace["status"], "Dialog nach Dateiauswahl:", *trace.get("dialog", []), "Amazon-Protokoll:", trace.get("logs") or "Keine passenden Meldungen vorhanden."]
+        if trace.get("log_error"):
+            lines.append("Protokollfehler: " + trace["log_error"])
+        return "\n".join(lines)[:10000]
+
+    async def diagnosis(self):
+        try:
+            await diagnose_saved(self, notify=False)
+        except HomeAssistantError as exc:
+            csv_text = "CSV-Diagnose: " + str(exc)
+        else:
+            data = await self.store.async_load() or {}
+            csv_text = data.get("csv_diagnosis_text", "")
+        data = await self.store.async_load() or {}
+        original = data.get("native_original") or {}
+        staged = data.get("staged") or {}
+        self.notify("Original: " + original.get("name", "nicht vorhanden") + "\nSoll-Datei: " + staged.get("path", "nicht vorhanden") + "\n\n" + csv_text + "\n\n" + self.trace_text(data.get("import_trace")))
+
     async def open_import(self):
         data = await self.store.async_load() or {}
         staged = data.get("staged")
@@ -260,10 +316,12 @@ class Manager:
         if filename not in labels:
             self.notify("Importdatei wird vom Fernseher nicht angezeigt. Kein Import ausgelöst.\nDatei: " + filename + "\nMenü:\n" + "\n".join(labels)[:10000])
             raise HomeAssistantError("Importdatei nicht sichtbar: " + filename)
+        await self.start_import_trace(staged)
         await self.select(filename)
         root = ET.fromstring(await self.xml())
         labels = list(dict.fromkeys(v for node in root.iter("node") for v in (node.get("text", ""), node.get("content-desc", "")) if v))
-        self.notify("Richtige Importdatei ausgewählt. Weitere Importbestätigung nicht automatisch ausgelöst. Falls der TV automatisch eingeschaltet wurde, bleibt er bis zur manuellen Bestätigung eingeschaltet.\nDatei: " + filename + "\nMenü:\n" + "\n".join(labels)[:10000])
+        trace = await self.capture_import_trace(dialog=labels, status="file_selected")
+        self.notify("Datei ausgewählt. Bitte Import am TV abschließen, falls ein Bestätigungsdialog erscheint. Danach Senderreihenfolge überprüfen.\n\n" + self.trace_text(trace))
 
     async def verify_order(self):
         data = await self.store.async_load() or {}
@@ -274,6 +332,10 @@ class Manager:
         expected = await read_verified(self, path)
         if hashlib.sha256(expected).hexdigest() != staged.get("sha256"):
             raise HomeAssistantError("Importdatei verändert.")
+        trace = data.get("import_trace")
+        if trace and trace.get("sha256") == staged.get("sha256") and trace.get("status") == "file_selected":
+            await self.capture_import_trace(status="checked_before_export")
+            data = await self.store.async_load() or {}
         before = await export_paths(self)
         self.notify("Aktuelle Senderliste wird für den Soll-Ist-Vergleich exportiert. Fernseher bitte nicht bedienen.")
         await self.open_hdplus()
@@ -323,37 +385,31 @@ class Manager:
 
 async def async_setup_entry(hass, entry, async_add_entities):
     manager = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities([ManagerButton(entry, manager, kind) for kind in ("cancel", "status", "guide", "transfer", "original", "import", "verify", "diagnose_csv")])
+    async_add_entities([ManagerButton(entry, manager, kind) for kind in ("cancel", "transfer", "original", "import", "verify", "diagnose_csv")])
 
 class ManagerButton(ButtonEntity):
     _attr_has_entity_name = True
     def __init__(self, entry, manager, kind):
         self.manager, self.kind = manager, kind
         self._attr_unique_id = f"{entry.entry_id}_{kind}"
-        self._attr_name = {"backup": "HD+ Senderliste sichern", "cancel": "Sicherung abbrechen", "status": "Sicherungsstatus anzeigen", "guide": "TV Guide abgleichen und Original-CSV sichern", "transfer": "TV Guide CSV übertragen", "original": "Original-CSV zur Wiederherstellung übertragen", "import": "Nativen Senderimport öffnen", "verify": "TV-Senderreihenfolge überprüfen", "diagnose_csv": "CSV-Diagnose anzeigen"}[kind]
+        self._attr_name = {"backup": "HD+ Senderliste sichern", "cancel": "Sicherung abbrechen", "status": "Sicherungsstatus anzeigen", "guide": "TV Guide abgleichen und Original-CSV sichern", "transfer": "TV Guide CSV übertragen", "original": "Original-CSV zur Wiederherstellung übertragen", "import": "Nativen Senderimport öffnen", "verify": "TV-Senderreihenfolge überprüfen", "diagnose_csv": "Diagnose anzeigen"}[kind]
         self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Fire TV Channel Manager", manufacturer="Fire TV", model="HD+ Senderverwaltung")
     async def async_press(self):
         m = self.manager
         if self.kind == "cancel":
             m.cancel = True
             return
-        if self.kind == "status":
-            await m.status()
-            return
         if m.lock.locked():
             raise HomeAssistantError("Sicherung läuft bereits")
         async with m.lock:
             try:
-                if self.kind == "guide":
-                    m.cancel = False
-                    await prepare(m)
-                elif self.kind in ("transfer", "original"):
+                if self.kind in ("transfer", "original"):
                     m.cancel = False
                     if self.kind == "transfer":
                         await prepare(m, notify=False)
                     await stage(m, original=self.kind == "original")
                 elif self.kind == "diagnose_csv":
-                    await diagnose_saved(m)
+                    await m.diagnosis()
                 elif self.kind == "verify":
                     m.cancel = False
                     await m.with_power(m.verify_order)
