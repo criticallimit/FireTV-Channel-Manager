@@ -1,4 +1,5 @@
 """On-demand management of native HD+ exports; never format a volume."""
+import base64
 import hashlib
 import re
 import shlex
@@ -10,21 +11,37 @@ CHANNEL_FILE = re.compile(r"HD\+_channel_order_\d{14}(?:_TVGuide)?\.csv(?:\.part
 MARKER = "FCM_USB_LIST_END"
 
 
-def protected_paths(data):
-    """Keep every stored backup, import, verification and diagnostic reference."""
-    paths = set()
-    def visit(value):
-        if isinstance(value, dict):
-            for key, child in value.items():
-                if key != "usb_managed_paths":
-                    visit(child)
-        elif isinstance(value, list):
-            for child in value:
-                visit(child)
-        elif isinstance(value, str) and value.startswith("/storage/") and "\n" not in value:
-            paths.add(value)
-    visit(data)
-    return paths | {path + ".part" for path in paths}
+def valid_copy(record, content_key, hash_key):
+    try:
+        raw = base64.b64decode(record[content_key], validate=True)
+        return bool(raw) and hashlib.sha256(raw).hexdigest() == record[hash_key]
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def verified_current(data):
+    """Retire TV copies only with verified local original, target and actual."""
+    if data.get("broadcast_experimental_active"):
+        return None
+    original = data.get("native_original") or {}
+    staged = data.get("staged") or {}
+    verification = data.get("last_verification") or {}
+    trace = data.get("import_trace") or {}
+    path = verification.get("path", "")
+    if (not verification.get("verified") or not verification.get("same_inventory")
+            or not verification.get("unique_slots") or verification.get("differences")
+            or verification.get("expected_sha256") != staged.get("sha256")
+            or not isinstance(path, str)
+            or not re.fullmatch(r"/storage/[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}/(?:FireTVChannelManager/)?HD\+_channel_order_\d{14}(?:_TVGuide)?\.csv", path)):
+        return None
+    if (trace.get("sha256") == staged.get("sha256") and trace.get("status") != "completed"
+            and (trace.get("captured") or trace.get("created") or "") > (verification.get("created") or "")):
+        return None
+    if not (valid_copy(original, "base64", "sha256")
+            and valid_copy(verification, "actual_base64", "sha256")
+            and valid_copy(verification, "expected_base64", "expected_sha256")):
+        return None
+    return path, verification["sha256"]
 
 
 async def snapshot(manager):
@@ -45,21 +62,23 @@ async def snapshot(manager):
         if (await manager.command(f"test -d {q} && test ! -L {q} && echo FCM_DIR")).strip() == "FCM_DIR":
             entries += [(sub, name) for name in await names(sub)]
     data = await manager.store.async_load() or {}
-    protected = protected_paths(data)
-    # Keep the newest complete native list even if it is not in HA storage.
-    for folder in (root, sub):
-        complete = sorted(name for parent, name in entries if parent == folder
-                          and CHANNEL_FILE.fullmatch(name) and not name.endswith(".part"))
-        if complete:
-            protected.add(folder + "/" + complete[-1])
+    current = verified_current(data)
+    paths = {folder + "/" + name for folder, name in entries}
+    keep = current[0] if current and current[0] in paths else None
+    if keep is not None:
+        q = shlex.quote(keep)
+        parent = shlex.quote(keep.rsplit("/", 1)[0])
+        response = await manager.command(f"test -d {parent} && test ! -L {parent} && test -f {q} && test ! -L {q} && sha256sum {q}")
+        if response.split()[:1] != [current[1]]:
+            keep = None
     result = []
     for folder, name in sorted(set(entries)):
         path = folder + "/" + name
-        status = ("protected" if path in protected else
-                  "old_channel_file" if CHANNEL_FILE.fullmatch(name) else "other")
+        status = ("current" if path == keep else
+                  ("old_channel_file" if keep else "protected") if CHANNEL_FILE.fullmatch(name) else "other")
         result.append({"name": name, "path": path, "status": status,
                        "deletable": status == "old_channel_file"})
-    return {"volume": root, "entries": result}, data
+    return {"volume": root, "current": keep, "entries": result}, data
 
 
 async def remove_file(manager, path, digest=None):
@@ -90,6 +109,8 @@ async def usb_action(manager, action, *, path=None, confirm=False):
             eligible = [path]
         elif action != "cleanup":
             raise HomeAssistantError("Unbekannte USB-Aktion.")
+        if confirm and not report["current"]:
+            raise HomeAssistantError("Kein aktueller, vollständig verifizierter Export mit Originalsicherung. Keine Datei gelöscht.")
         if not confirm:
             return {"volume": report["volume"], "preview": True, "candidates": eligible}
         deleted, skipped = [], []
@@ -98,27 +119,29 @@ async def usb_action(manager, action, *, path=None, confirm=False):
         return {"volume": report["volume"], "preview": False, "deleted": deleted, "skipped": skipped}
 
 
-async def cleanup_after_verified_sync(manager, fresh_path, current, data):
-    """Called under the existing manager lock, only after successful HD+ verification."""
-    managed = dict(data.get("usb_managed_paths") or {})
-    for path, digest in (
-        (fresh_path, hashlib.sha256(current).hexdigest()),
-        ((data.get("staged") or {}).get("path"), (data.get("staged") or {}).get("sha256")),
-        ((data.get("last_verification") or {}).get("path"), (data.get("last_verification") or {}).get("sha256")),
-    ):
-        if isinstance(path, str) and isinstance(digest, str):
-            managed[path] = digest
-    data["usb_managed_paths"] = managed
-    await manager.store.async_save(data)
+async def cleanup_after_verified_sync(manager):
+    """Existing operation lock is held; never touch HA backups or unrelated files."""
     report, _ = await snapshot(manager)
-    deleted = 0
+    if not report["current"]:
+        raise HomeAssistantError("Aktueller Export oder lokale Sicherung nicht verifiziert.")
+    deleted, skipped = [], []
     for entry in report["entries"]:
-        path = entry["path"]
         if manager.cancel:
-            break
-        if entry["deletable"] and path in managed and await remove_file(manager, path, managed[path]):
-            managed.pop(path)
-            deleted += 1
-    data["usb_managed_paths"] = managed
-    await manager.store.async_save(data)
-    return deleted
+            raise HomeAssistantError("USB-Bereinigung abgebrochen.")
+        if entry["deletable"]:
+            path = entry["path"]
+            (deleted if await remove_file(manager, path) else skipped).append(path)
+    if skipped:
+        raise HomeAssistantError(f"{len(deleted)} entfernt, {len(skipped)} nicht gelöscht.")
+    return len(deleted)
+
+
+def format_usb_report(report):
+    labels = {"current": "Aktuell – bleibt erhalten", "protected": "Geschützt",
+              "old_channel_file": "Alt – löschbar", "other": "Unverändert"}
+    if "entries" in report:
+        lines = [report["volume"], "Aktueller Export: " + (report["current"] or "nicht verifiziert"), ""]
+        lines.extend(f"{labels[entry['status']]}: {entry['path']}" for entry in report["entries"])
+        return "\n".join(lines)
+    return (f"{len(report['deleted'])} alte Dateien gelöscht. "
+            f"{len(report['skipped'])} nicht gelöscht.\n" + "\n".join(report["deleted"] + report["skipped"]))

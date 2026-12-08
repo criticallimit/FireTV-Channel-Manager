@@ -126,7 +126,7 @@ usb_delete:
 
 usb_cleanup:
   name: USB – Alte Senderlisten bereinigen
-  description: Zeigt zunächst löschbare HD+-CSV- und zugehörige .part-Dateien. Mit Bestätigung werden diese entfernt. Fremde Dateien und aktuelle Sicherungen bleiben erhalten.
+  description: Zeigt zunächst löschbare HD+-CSV- und zugehörige .part-Dateien. Mit Bestätigung werden diese entfernt. Der letzte verifizierte Export bleibt auf dem USB-Datenträger; die Originalsicherung bleibt in Home Assistant.
   fields:
     confirm:
       name: Löschen bestätigen

@@ -4,6 +4,7 @@ import shlex
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from homeassistant.components.button import ButtonEntity
+from homeassistant.const import EntityCategory
 from homeassistant.components import persistent_notification
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity import DeviceInfo
@@ -12,7 +13,7 @@ from .guide_sync import prepare, stage, export_paths, read_verified, compare_exp
 from .controls import REMOTE_KEYS, press_remote_key
 from .operations import run_operation
 from .transport import DirectADB
-from .usb import cleanup_after_verified_sync
+from .usb import cleanup_after_verified_sync, usb_action, format_usb_report
 from .broadcast_plan import save_broadcast_preview, plan_broadcast_restore
 from .broadcast_experimental import run_experimental
 from .inventory import (read_broadcast_overview, require_verified_sync_groups,
@@ -532,8 +533,8 @@ class Manager:
         data.pop("broadcast_tuning", None)
         await self.store.async_save(data)
         try:
-            removed = await cleanup_after_verified_sync(self, fresh_path, current, data)
-            cleanup = f" USB: {removed} alte eigene Dateien entfernt."
+            removed = await cleanup_after_verified_sync(self)
+            cleanup = f" USB: {removed} alte HD+-Dateien entfernt."
         except Exception as exc:
             cleanup = f" USB-Bereinigung nicht vollständig: {exc}"
         self.notify(f"4/4 – {'Original wiederhergestellt' if original else 'TV Guide synchronisiert'}. {report['actual_count']} Sender; keine abweichenden Programmplätze." + cleanup)
@@ -543,6 +544,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
     manager = hass.data[DOMAIN][entry.entry_id]
     async_add_entities([ManagerButton(entry, manager, "transfer")])
     async_add_entities([RemoteButton(entry, manager, kind) for kind in REMOTE_KEYS])
+    async_add_entities([USBButton(entry, manager, kind) for kind in ("list", "cleanup")])
 
 
 class ManagerButton(ButtonEntity):
@@ -572,3 +574,31 @@ class RemoteButton(ButtonEntity):
 
     async def async_press(self):
         await press_remote_key(self.manager, self.kind)
+
+
+class USBButton(ButtonEntity):
+    """Device configuration controls; run only on explicit press."""
+    _attr_has_entity_name = True
+    _attr_should_poll = False
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, entry, manager, kind):
+        self.manager, self.kind = manager, kind
+        self._attr_unique_id = f"{entry.entry_id}_usb_{kind}"
+        self._attr_name, self._attr_icon = (
+            ("USB – Dateien anzeigen", "mdi:folder-open")
+            if kind == "list" else ("USB – Alte Senderlisten löschen", "mdi:delete-sweep"))
+        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Smart TV Manager for Amazon Fire TV", manufacturer="Fire TV", model="Fire TV Smart TV")
+
+    async def async_press(self):
+        try:
+            report = await usb_action(self.manager, self.kind, confirm=self.kind == "cleanup")
+            message = format_usb_report(report)
+        except HomeAssistantError as exc:
+            message = str(exc)
+            raise
+        finally:
+            if "message" in locals():
+                persistent_notification.async_create(self.manager.hass, message,
+                    title="Fire TV – USB-Dateien",
+                    notification_id=self.manager.notification_id + "_usb")
