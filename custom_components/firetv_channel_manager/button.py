@@ -96,7 +96,13 @@ class Manager:
                     await self.hass.services.async_call("media_player", "turn_on", {"entity_id": self.entity}, blocking=True)
                 except Exception:
                     await self.command("input keyevent 224")
-                await self.wait_power("on")
+                try:
+                    await self.wait_power("on", timeout=20)
+                except HomeAssistantError:
+                    if self.cancel:
+                        raise
+                    await self.command("input keyevent 224")
+                    await self.wait_power("on")
                 await asyncio.sleep(3)
             await operation()
             complete = True
@@ -232,7 +238,7 @@ class Manager:
         filename = path.rsplit("/", 1)[-1]
         if filename not in labels:
             self.notify("Importdatei wird vom Fernseher nicht angezeigt. Kein Import ausgelöst.\nDatei: " + filename + "\nMenü:\n" + "\n".join(labels)[:10000])
-            return
+            raise HomeAssistantError("Importdatei nicht sichtbar: " + filename)
         await self.select(filename)
         root = ET.fromstring(await self.xml())
         labels = list(dict.fromkeys(v for node in root.iter("node") for v in (node.get("text", ""), node.get("content-desc", "")) if v))
