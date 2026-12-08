@@ -61,3 +61,13 @@ class TuningTests(unittest.TestCase):
     def test_logs(self):
         self.assertIsNone(parse_tuner_log("MARKER_OK"))
         self.assertEqual(parse_tuner_log("MARKER_OK\n2\tZDF HD\n12\tWDR HD Duisburg\n"), (12, "WDR HD Duisburg"))
+
+    def test_import_trace_older_than_verified_export(self):
+        data = self.data()
+        data["last_verification"]["created"] = "2026-12-08T10:00:00+00:00"
+        data["import_trace"] = {"sha256": data["staged"]["sha256"],
+                                "status": "checked_before_export", "captured": "2026-12-08T09:00:00+00:00"}
+        self.assertEqual(resolve_channel(data, {"name": "ZDF"}), (2, "ZDF HD"))
+        data["import_trace"]["captured"] = "2026-12-08T11:00:00+00:00"
+        with self.assertRaises(RuntimeError):
+            resolve_channel(data, {"name": "ZDF"})

@@ -17,7 +17,8 @@ def resolve_channel(data, guide_channel):
     if not verification.get("verified") or verification.get("expected_sha256") != staged.get("sha256"):
         raise HomeAssistantError("Keine aktuelle verifizierte Senderliste. Bitte TV Guide synchronisieren.")
     trace = data.get("import_trace") or {}
-    if trace.get("sha256") == staged.get("sha256") and trace.get("status") != "completed":
+    if (trace.get("sha256") == staged.get("sha256") and trace.get("status") != "completed"
+            and (trace.get("captured") or trace.get("created") or "") > (verification.get("created") or "")):
         raise HomeAssistantError("Senderimport nicht eindeutig abgeschlossen.")
     try:
         raw = base64.b64decode(verification["actual_base64"], validate=True)
@@ -54,7 +55,7 @@ async def tune_channel(manager, channel_id):
         payload = await manager.hass.services.async_call(
             "tv_guide", "get_personal_channels", {}, blocking=True, return_response=True
         )
-        matches = [c for c in payload.get("channels", []) if c.get("id") == channel_id and channel_id in payload.get("order", [])]
+        matches = [c for c in payload.get("channels", []) if isinstance(c, dict) and c.get("id") == channel_id and channel_id in payload.get("order", [])]
         if len(matches) != 1 or not isinstance(matches[0].get("name"), str):
             raise HomeAssistantError("Sender nicht eindeutig in persönlicher TV-Guide-Liste.")
         number, name = resolve_channel(data, matches[0])
