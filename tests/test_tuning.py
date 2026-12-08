@@ -1015,3 +1015,37 @@ class ProgrammeAliasTests(unittest.TestCase):
         payload = self.payload()
         payload["channels"][1]["programs"][0]["title"] = "Other programme"
         self.assertIsNone(select_programme(payload, "VOX HD", now))
+
+
+class DeviceMetadataTests(unittest.IsolatedAsyncioTestCase):
+    def test_device_properties_and_firmware_fallback(self):
+        from fcm_test.device_metadata import parse_device_info, COMMAND
+        raw = ("manufacturer=Xiaomi\nbrand=Xiaomi\nmodel=L75MB-FPEU\n"
+               "fire_os=7.7.1.7\nfire_os_alt=\nbuild=PS7717/5741\ndisplay=OTHER\n")
+        self.assertEqual(parse_device_info(raw), {"manufacturer":"Xiaomi",
+            "model":"L75MB-FPEU", "sw_version":"Fire OS 7.7.1.7 (PS7717/5741)"})
+        self.assertEqual(parse_device_info("model=AFTTEST\nbuild=PS123/4\nfire_os=\n"),
+                         {"model":"AFTTEST", "sw_version":"PS123/4"})
+        self.assertEqual(parse_device_info("manufacturer=unknown\nmodel=\n"), {})
+        self.assertIn("getprop ro.build.version.name", COMMAND)
+        self.assertNotIn("input keyevent", COMMAND)
+
+    async def test_updates_existing_device_only_and_skips_busy(self):
+        import asyncio
+        from unittest.mock import AsyncMock, Mock, patch
+        from fcm_test.device_metadata import refresh_device_info
+        device = types.SimpleNamespace(id="device", model="generic", manufacturer="generic", sw_version=None)
+        registry = types.SimpleNamespace(async_get_device=Mock(return_value=device),
+                                         async_update_device=Mock())
+        helpers = types.ModuleType("homeassistant.helpers")
+        helpers.device_registry = types.SimpleNamespace(async_get=lambda hass: registry)
+        manager = types.SimpleNamespace(hass=object(), lock=asyncio.Lock(),
+            command=AsyncMock(return_value="manufacturer=Xiaomi\nmodel=L75MB-FPEU\nbuild=PS123/4\n"))
+        with patch.dict(sys.modules, {"homeassistant.helpers": helpers}):
+            self.assertTrue(await refresh_device_info(manager, "entry"))
+            registry.async_get_device.assert_called_once_with(identifiers={("firetv_channel_manager", "entry")})
+            registry.async_update_device.assert_called_once_with("device", manufacturer="Xiaomi",
+                model="L75MB-FPEU", sw_version="PS123/4")
+            async with manager.lock:
+                self.assertFalse(await refresh_device_info(manager, "entry"))
+            manager.command.assert_awaited_once()

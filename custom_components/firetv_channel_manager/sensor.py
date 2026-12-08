@@ -1,6 +1,7 @@
 """Current broadcast sensors sharing one read-only polling coordinator."""
 import logging
 from datetime import timedelta
+from time import monotonic
 
 from homeassistant.components.sensor import SensorEntity
 from homeassistant.exceptions import HomeAssistantError
@@ -9,6 +10,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity, DataUpda
 
 from .playback import PlaybackReader
 from .programme import CurrentProgrammeReader
+from .device_metadata import refresh_device_info
 
 DOMAIN = "firetv_channel_manager"
 SCAN_INTERVAL = timedelta(seconds=15)
@@ -33,6 +35,9 @@ class PlaybackCoordinator(DataUpdateCoordinator):
                          name=f"{DOMAIN}_{entry.entry_id}_playback",
                          update_interval=SCAN_INTERVAL)
         self.manager = manager
+        self.entry_id = entry.entry_id
+        self._metadata_ready = False
+        self._metadata_attempt_at = None
         self.reader = PlaybackReader(manager)
         self.programme_reader = CurrentProgrammeReader(hass)
 
@@ -41,6 +46,14 @@ class PlaybackCoordinator(DataUpdateCoordinator):
             report = await self.reader.read()
             self._publish_position(report)
             programme = await self.programme_reader.read(report)
+            if not self._metadata_ready and report.get("status") in ("live_tv", "unknown_channel", "not_live_tv", "not_broadcast"):
+                now = monotonic()
+                if self._metadata_attempt_at is None or now - self._metadata_attempt_at >= 60:
+                    self._metadata_attempt_at = now
+                    try:
+                        self._metadata_ready = await refresh_device_info(self.manager, self.entry_id)
+                    except Exception:
+                        _LOGGER.debug("Could not refresh television metadata", exc_info=True)
             return {**report, "programme": programme}
         except (HomeAssistantError, OSError, ValueError) as exc:
             self._publish_position({})
@@ -64,8 +77,7 @@ class CurrentBroadcast(CoordinatorEntity, SensorEntity):
         self._attr_icon = icon
         self._attr_unique_id = f"{entry.entry_id}_{suffix}"
         self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)},
-                                            name="Smart TV Manager for Amazon Fire TV",
-                                            manufacturer="Fire TV", model="Fire TV Smart TV")
+                                            name="Smart TV Manager for Amazon Fire TV")
 
     @property
     def available(self):
