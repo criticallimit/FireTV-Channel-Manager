@@ -8,6 +8,7 @@ from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity, DataUpdateCoordinator, UpdateFailed
 
 from .playback import PlaybackReader
+from .programme import CurrentProgrammeReader
 
 DOMAIN = "firetv_channel_manager"
 SCAN_INTERVAL = timedelta(seconds=15)
@@ -22,6 +23,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
     async_add_entities([
         CurrentBroadcast(coordinator, entry, "current_channel", "Aktueller TV-Sender", "name", "mdi:television"),
         CurrentBroadcast(coordinator, entry, "current_programme", "Aktueller Programmplatz", "number", "mdi:numeric"),
+        CurrentProgramme(coordinator, entry),
     ])
 
 
@@ -31,11 +33,15 @@ class PlaybackCoordinator(DataUpdateCoordinator):
                          name=f"{DOMAIN}_{entry.entry_id}_playback",
                          update_interval=SCAN_INTERVAL)
         self.reader = PlaybackReader(manager)
+        self.programme_reader = CurrentProgrammeReader(hass)
 
     async def _async_update_data(self):
         try:
-            return await self.reader.read()
+            report = await self.reader.read()
+            programme = await self.programme_reader.read(report)
+            return {**report, "programme": programme}
         except (HomeAssistantError, OSError, ValueError) as exc:
+            self.programme_reader.clear()
             raise UpdateFailed(str(exc)) from exc
 
 
@@ -65,4 +71,24 @@ class CurrentBroadcast(CoordinatorEntity, SensorEntity):
         if not self.available:
             return {"status": "busy" if (self.coordinator.data or {}).get("status") == "busy" and self.coordinator.last_update_success else "unavailable"}
         # Preserve the existing name sensor's number/source attributes for TV Guide.
-        return {key: value for key, value in self.coordinator.data.items() if key != self.field}
+        return {key: value for key, value in self.coordinator.data.items() if key not in (self.field, "programme")}
+
+
+class CurrentProgramme(CurrentBroadcast):
+    """Scheduled EPG title, not a decoded broadcast metadata claim."""
+    def __init__(self, coordinator, entry):
+        super().__init__(coordinator, entry, "current_show", "Aktuelle Sendung", "programme", "mdi:television-guide")
+
+    @property
+    def native_value(self):
+        programme = (self.coordinator.data or {}).get("programme")
+        return programme["title"][:255] if self.available and programme else None
+
+    @property
+    def extra_state_attributes(self):
+        if not self.available:
+            return super().extra_state_attributes
+        report = self.coordinator.data or {}
+        programme = report.get("programme")
+        return {"channel": report.get("name"), "number": report.get("number"),
+                "source": "tv_guide_epg", **(programme or {})}

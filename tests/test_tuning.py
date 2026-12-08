@@ -862,3 +862,41 @@ class VerifiedProgrammePositionTests(unittest.TestCase):
             self.assertEqual(result["native_display_number"], 91)
             self.assertEqual(result["name"], "VOX HD")
         self.assertIsNone(mapped_programme(self.report(), [["", "8", "", "a", "VOX", "", ""]], list_kind="satellite")["number"])
+
+
+class CurrentProgrammeTests(unittest.IsolatedAsyncioTestCase):
+    def payload(self):
+        return {"channels": [
+            {"id": "de:vox", "name": "VOX", "programs": [
+                {"title": "First Dates", "start": "2026-12-08T18:00:00+01:00", "end": "2026-12-08T19:00:00+01:00"},
+                {"title": "Das perfekte Dinner", "start": "2026-12-08T19:00:00+01:00", "end": "2026-12-08T20:15:00+01:00"}]},
+            {"id": "de:zdf", "name": "ZDF", "programs": []}]}
+
+    async def test_current_epg_and_boundary_and_off(self):
+        from datetime import datetime
+        from unittest.mock import AsyncMock, Mock
+        from fcm_test.programme import CurrentProgrammeReader
+        services = types.SimpleNamespace(has_service=Mock(return_value=True), async_call=AsyncMock(return_value=self.payload()))
+        reader = CurrentProgrammeReader(types.SimpleNamespace(services=services))
+        report = {"name":"VOX HD","status":"live_tv","reception":"satellite"}
+        first = datetime.fromisoformat("2026-12-08T18:59:50+01:00")
+        self.assertEqual((await reader.read(report, now=first))["title"], "First Dates")
+        self.assertEqual((await reader.read(report, now=first))["title"], "First Dates")
+        self.assertEqual(services.async_call.await_count, 1)
+        boundary = datetime.fromisoformat("2026-12-08T19:00:00+01:00")
+        self.assertEqual((await reader.read(report, now=boundary))["title"], "Das perfekte Dinner")
+        self.assertEqual(services.async_call.await_count, 2)
+        self.assertIsNone(await reader.read({"status":"off"}, now=boundary))
+        self.assertIsNone(await reader.read({**report, "name":"ZDF HD"}, now=boundary))
+        services.has_service.return_value = False
+        self.assertIsNone(await reader.read(report, now=boundary))
+
+    def test_ambiguous_missing_and_future_programme(self):
+        from datetime import datetime
+        from fcm_test.programme import select_programme
+        payload = self.payload()
+        now = datetime.fromisoformat("2026-12-08T18:30:00+01:00")
+        self.assertIsNone(select_programme(payload, "VOX SD Extra", now))
+        self.assertIsNone(select_programme(payload, "VOX HD", datetime.fromisoformat("2026-12-08T17:00:00+01:00")))
+        payload["channels"].append(dict(payload["channels"][0], id="other:vox"))
+        self.assertIsNone(select_programme(payload, "VOX HD", now))
