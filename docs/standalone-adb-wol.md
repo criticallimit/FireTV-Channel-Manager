@@ -25,3 +25,7 @@ async_update_reload_and_abort(data=...) API and keeps the entry ID.
 Do not reassign existing backups to a different known MAC or unconfirmed
 IP change. Existing ADB entity references remain usable for legacy entries;
 optional host selector identifies standalone devices for service calls.
+
+## Beta 6
+
+Package the standalone branch as a separate prerelease after all existing release checks and actual adb-shell library tests pass. Retain Beta 5 for rollback until the first physical device validation. Do not remove the existing ADB or Wake-on-LAN integrations until direct connection, power commands and TV Guide tuning have been tested. Legacy entries still use their existing adapter until reconfiguration.
