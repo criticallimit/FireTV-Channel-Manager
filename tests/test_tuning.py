@@ -490,13 +490,13 @@ class BroadcastOverviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(files["Terrestrische Sender"], b"1;VOX HD;8468-16385-16900\r\n4;NITRO HD;8468-16385-16901\r\n")
 
 
-class ProgrammeDropdownTests(unittest.IsolatedAsyncioTestCase):
-    async def test_dropdown_defaults_to_one_and_uses_verified_slots(self):
+class ProgrammeNumberTests(unittest.IsolatedAsyncioTestCase):
+    async def test_numeric_box_defaults_to_one_and_uses_verified_slots(self):
         import asyncio
         from unittest.mock import AsyncMock, patch
         # Minimal HA entity stubs for the custom platform lifecycle.
         components = types.ModuleType("homeassistant.components")
-        select_module = types.ModuleType("homeassistant.components.select")
+        number_module = types.ModuleType("homeassistant.components.number")
         helpers = types.ModuleType("homeassistant.helpers")
         entity_module = types.ModuleType("homeassistant.helpers.entity")
         class Entity:
@@ -506,14 +506,15 @@ class ProgrammeDropdownTests(unittest.IsolatedAsyncioTestCase):
                 pass
             def async_write_ha_state(self):
                 pass
-        select_module.SelectEntity = Entity
+        number_module.NumberEntity = Entity
+        number_module.NumberMode = types.SimpleNamespace(BOX='box')
         entity_module.DeviceInfo = dict
         modules = {"homeassistant.components": components,
-                   "homeassistant.components.select": select_module,
+                   "homeassistant.components.number": number_module,
                    "homeassistant.helpers": helpers,
                    "homeassistant.helpers.entity": entity_module}
         with patch.dict(sys.modules, modules):
-            from fcm_test.select import ProgrammeSelect
+            from fcm_test.number import ProgrammeNumber
             raw = b",1,,a,Das Erste HD,DAS1,1\n,6,,b,ZDF HD,DAS1,1\n,1049,,c,Other,DAS1,1\n"
             digest = hashlib.sha256(raw).hexdigest()
             data = {"staged": {"sha256": digest}, "last_verification": {
@@ -522,24 +523,28 @@ class ProgrammeDropdownTests(unittest.IsolatedAsyncioTestCase):
             manager = types.SimpleNamespace(lock=asyncio.Lock(), cancel=False,
                 store=types.SimpleNamespace(async_load=AsyncMock(return_value=data)),
                 command=AsyncMock(return_value="SENT"))
-            entity = ProgrammeSelect(types.SimpleNamespace(entry_id="test"), manager)
+            entity = ProgrammeNumber(types.SimpleNamespace(entry_id="test"), manager)
             await entity.refresh(write=False)
-            self.assertEqual(entity._attr_current_option, "1")
-            self.assertEqual(entity._attr_options, ["1", "6", "1049"])
+            self.assertEqual(entity._attr_native_value, 1)
+            self.assertEqual(entity._attr_mode, "box")
+            self.assertEqual(entity._attr_native_step, 1)
+            self.assertEqual(entity._attr_native_min_value, 1)
+            self.assertEqual(entity._attr_native_max_value, 1049)
             self.assertTrue(entity._attr_available)
             manager.command.assert_not_awaited()
             await entity.async_added_to_hass()
             self.assertEqual(manager.programme_refresh, entity.refresh)
-            await entity.async_select_option("6")
-            self.assertEqual(entity._attr_current_option, "6")
+            await entity.async_set_native_value(6.0)
+            self.assertEqual(entity._attr_native_value, 6)
             manager.command.assert_awaited_once()
-            with self.assertRaises(RuntimeError):
-                await entity.async_select_option("7")
+            for invalid in (7, 6.5, 0, float("nan"), True):
+                with self.assertRaises(RuntimeError):
+                    await entity.async_set_native_value(invalid)
             manager.command.assert_awaited_once()
             manager.store.async_load.return_value = {}
             await entity.refresh()
             self.assertFalse(entity._attr_available)
-            self.assertEqual(entity._attr_current_option, "1")
+            self.assertEqual(entity._attr_native_value, "1")
             manager.command.assert_awaited_once()
             await entity.async_will_remove_from_hass()
             self.assertIsNone(manager.programme_refresh)

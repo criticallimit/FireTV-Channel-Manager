@@ -1,5 +1,6 @@
-"""Scrollable programme selection from the locally verified channel list."""
-from homeassistant.components.select import SelectEntity
+"""Native numeric programme input with integer stepper."""
+import math
+from homeassistant.components.number import NumberEntity, NumberMode
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity import DeviceInfo
 from .tuning import tune_number, verified_rows
@@ -8,36 +9,42 @@ DOMAIN = "firetv_channel_manager"
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
-    entity = ProgrammeSelect(entry, hass.data[DOMAIN][entry.entry_id])
+    entity = ProgrammeNumber(entry, hass.data[DOMAIN][entry.entry_id])
     await entity.refresh(write=False)
     async_add_entities([entity])
 
 
-class ProgrammeSelect(SelectEntity):
+class ProgrammeNumber(NumberEntity):
     _attr_has_entity_name = True
     _attr_name = "Programmplatz einstellen"
     _attr_icon = "mdi:numeric"
     _attr_should_poll = False
+    _attr_mode = NumberMode.BOX
+    _attr_native_step = 1
 
     def __init__(self, entry, manager):
         self.manager = manager
         self._attr_unique_id = f"{entry.entry_id}_programme_number"
         self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Fire TV Channel Manager", manufacturer="Fire TV", model="HD+ Senderverwaltung")
-        self._attr_options = ["1"]
-        self._attr_current_option = "1"
+        self._attr_native_value = 1
+        self._attr_native_min_value = 1
+        self._attr_native_max_value = 1
         self._attr_available = False
+        self._slots = set()
 
     async def refresh(self, write=True):
-        """Read HA storage only; never send a command on startup/refresh."""
+        """Read HA storage only. Refresh must never tune the television."""
         try:
             rows = verified_rows(await self.manager.store.async_load() or {})
-            options = [str(n) for n in sorted({int(row[1]) for row in rows if 1 <= int(row[1]) <= 99999})]
+            slots = {int(row[1]) for row in rows if 1 <= int(row[1]) <= 99999}
         except HomeAssistantError:
-            options = []
-        self._attr_available = bool(options)
-        self._attr_options = options or ["1"]
-        if self._attr_current_option not in self._attr_options:
-            self._attr_current_option = self._attr_options[0]
+            slots = set()
+        self._slots = slots
+        self._attr_available = bool(slots)
+        self._attr_native_min_value = min(slots, default=1)
+        self._attr_native_max_value = max(slots, default=1)
+        if self._attr_native_value not in slots:
+            self._attr_native_value = self._attr_native_min_value
         if write:
             self.async_write_ha_state()
 
@@ -50,9 +57,11 @@ class ProgrammeSelect(SelectEntity):
             self.manager.programme_refresh = None
         await super().async_will_remove_from_hass()
 
-    async def async_select_option(self, option):
-        if not self._attr_available or option not in self._attr_options:
+    async def async_set_native_value(self, value):
+        if (type(value) not in (int, float) or not math.isfinite(value)
+                or value != int(value) or not self._attr_available
+                or int(value) not in self._slots):
             raise HomeAssistantError("Programmplatz nicht in der geprüften Senderliste.")
-        result = await tune_number(self.manager, int(option))
-        self._attr_current_option = str(result["number"])
+        result = await tune_number(self.manager, int(value))
+        self._attr_native_value = int(result["number"])
         self.async_write_ha_state()

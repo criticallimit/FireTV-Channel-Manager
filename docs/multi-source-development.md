@@ -115,3 +115,12 @@ never tune the TV; explicit selection uses the existing fast command. After
 sync or restore refresh from local storage, without ADB polling. The old text
 entity is removed; its domain changes to select, so any explicit dashboard
 or automation references to the old text entity need updating.
+
+## Beta 5 numeric input
+
+Supersede the beta 4 dropdown with a native NumberEntity in BOX mode with
+step 1, direct entry and frontend stepper arrows. Use real min/max programme
+numbers and reject unoccupied slots. Initialize to 1 if present, otherwise
+the first real slot. Never tune on setup or refresh. Remove obsolete text
+and select entities; explicitly referenced entity IDs need migration to
+number. Wheel behavior is controlled by the Home Assistant frontend/browser.
