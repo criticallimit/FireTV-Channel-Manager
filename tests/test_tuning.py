@@ -16,7 +16,7 @@ ha_exc.HomeAssistantError = RuntimeError
 sys.modules["homeassistant"] = ha
 sys.modules["homeassistant.exceptions"] = ha_exc
 
-from fcm_test.tuning import resolve_channel, numeric_command, parse_tuner_log, resolve_guide_id, verified_rows, tune_number
+from fcm_test.tuning import resolve_channel, numeric_command, resolve_guide_id, verified_rows, tune_number
 
 
 class TuningTests(unittest.TestCase):
@@ -57,10 +57,6 @@ class TuningTests(unittest.TestCase):
         for value in (0, -1, "2; echo bad", True):
             with self.assertRaises(RuntimeError):
                 numeric_command(value)
-
-    def test_logs(self):
-        self.assertIsNone(parse_tuner_log("MARKER_OK"))
-        self.assertEqual(parse_tuner_log("MARKER_OK\n2\tZDF HD\n12\tWDR HD Duisburg\n"), (12, "WDR HD Duisburg"))
 
     def test_import_trace_older_than_verified_export(self):
         data = self.data()
@@ -135,7 +131,7 @@ class RemoteControlTests(unittest.IsolatedAsyncioTestCase):
         manager = types.SimpleNamespace(lock=asyncio.Lock(), cancel=False,
             store=types.SimpleNamespace(async_load=AsyncMock(return_value=TuningTests().data())))
         with patch("fcm_test.tuning.tune_verified", new_callable=AsyncMock) as tune:
-            tune.return_value = {"number": 12, "confirmed": True}
+            tune.return_value = {"number": 12, "sent": True}
             self.assertEqual((await tune_number(manager, 12))["number"], 12)
             tune.assert_awaited_once_with(manager, 12, "WDR HD Duisburg", None)
             with self.assertRaises(RuntimeError):
@@ -144,23 +140,20 @@ class RemoteControlTests(unittest.IsolatedAsyncioTestCase):
 
 
 class FastTuningTests(unittest.IsolatedAsyncioTestCase):
-    async def test_confirmation_without_fixed_delay(self):
-        from unittest.mock import AsyncMock, patch
+    async def test_dispatch_in_one_call_without_confirmation(self):
+        from unittest.mock import AsyncMock
         from fcm_test.tuning import tune_verified
-        manager = types.SimpleNamespace(cancel=False, command=AsyncMock(side_effect=[
-            "SENT", "MARKER_OK\nTUNER|2|ZDF HD"
-        ]))
-        with patch("fcm_test.tuning.asyncio.sleep", new_callable=AsyncMock) as sleep:
-            result = await tune_verified(manager, 2, "ZDF HD", "zdf")
-            self.assertTrue(result["confirmed"])
-            self.assertEqual(manager.command.await_count, 2)
-            sleep.assert_not_awaited()
-        command = manager.command.await_args_list[0].args[0]
+        manager = types.SimpleNamespace(cancel=False, command=AsyncMock(return_value="SENT"))
+        result = await tune_verified(manager, 2, "ZDF HD", "zdf")
+        self.assertEqual(result, {"sent": True, "channel_id": "zdf", "number": 2, "name": "ZDF HD"})
+        manager.command.assert_awaited_once()
+        command = manager.command.await_args.args[0]
         self.assertIn("dumpsys power", command)
         self.assertIn("dumpsys activity", command)
         self.assertIn("KEYCODE_2", command)
+        self.assertNotIn("logcat", command)
 
-    async def test_off_and_wrong_activity_stop_before_log_query(self):
+    async def test_off_and_wrong_activity(self):
         from unittest.mock import AsyncMock
         from fcm_test.tuning import tune_verified
         for response in ("TV_OFF", "NOT_LIVE_TV", ""):
@@ -169,12 +162,6 @@ class FastTuningTests(unittest.IsolatedAsyncioTestCase):
                 await tune_verified(manager, 2, "ZDF HD", "zdf")
             manager.command.assert_awaited_once()
 
-    def test_log_requires_fresh_marker(self):
-        from fcm_test.tuning import parse_fresh_tuner_log, fresh_tuner_command, fast_tune_command
-        marker = "FCM_" + "a"*32
-        self.assertIsNone(parse_fresh_tuner_log("TUNER|2|ZDF HD"))
-        self.assertEqual(parse_fresh_tuner_log("MARKER_OK\nTUNER|1|Das Erste HD\nTUNER|12|WDR HD"), (12, "WDR HD"))
-        command = fresh_tuner_command(marker)
-        self.assertIn(r"TUNER|\2|\1", command)
-        self.assertNotIn("awk", command)
-        self.assertIn("KEYCODE_1 && sleep 0.15 && input keyevent KEYCODE_2", fast_tune_command(12, marker))
+    def test_multiple_digits(self):
+        from fcm_test.tuning import fast_tune_command
+        self.assertIn("KEYCODE_1 && sleep 0.15 && input keyevent KEYCODE_2", fast_tune_command(12))

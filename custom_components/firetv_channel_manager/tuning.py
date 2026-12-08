@@ -1,14 +1,12 @@
 """Tune via tested numeric remote input, using only verified export data."""
-import asyncio
 import base64
 import csv
 import hashlib
 import io
 import re
-import uuid
 
 from homeassistant.exceptions import HomeAssistantError
-from .guide_sync import build_preview, normalized
+from .guide_sync import build_preview
 
 
 def resolve_guide_id(payload, channel_id):
@@ -71,12 +69,6 @@ def numeric_command(number):
     return "; sleep 0.15; ".join("input keyevent KEYCODE_" + digit for digit in str(number))
 
 
-def parse_tuner_log(raw):
-    # The Vewd native tuner logs both name and number on the same line.
-    matches = re.findall(r"(?m)^([0-9]+)\t([^\r\n]+)$", raw)
-    return (int(matches[-1][0]), matches[-1][1]) if matches else None
-
-
 async def tune_channel(manager, channel_id):
     if manager.lock.locked():
         raise HomeAssistantError("Senderverwaltung läuft bereits.")
@@ -105,72 +97,28 @@ async def tune_number(manager, number):
         return await tune_verified(manager, number, matches[0][4], None)
 
 
-def fast_tune_command(number, marker):
-    """Check power and foreground activity before sending any key, in one ADB call."""
-    if not re.fullmatch(r"FCM_[a-f0-9]{32}", marker):
-        raise ValueError("Invalid log marker")
-    keys = " && sleep 0.15 && ".join("input keyevent KEYCODE_" + d for d in str(number))
+def fast_tune_command(number):
+    """Check power and Live TV, then send all digits in one ADB call."""
     numeric_command(number)
+    keys = " && sleep 0.15 && ".join("input keyevent KEYCODE_" + d for d in str(number))
     return (
         "if ! dumpsys power | grep -qE 'mWakefulness=(Awake|Dreaming)'; then echo TV_OFF; "
         "elif ! dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' "
         "| grep -qE 'com\\.amazon\\.tv\\.livetv/\\.TvChannelsPlayerActivity(Alias)?([[:space:]}]|$)'; "
-        "then echo NOT_LIVE_TV; else log -t FireTVChannelManager " + marker
-        + " && " + keys + " && echo SENT; fi"
+        "then echo NOT_LIVE_TV; else " + keys + " && echo SENT; fi"
     )
-
-
-def fresh_tuner_command(marker):
-    if not re.fullmatch(r"FCM_[a-f0-9]{32}", marker):
-        raise ValueError("Invalid log marker")
-    # Use standard Android shell grep/sed, not awk (which is absent on some Fire OS builds).
-    # Output only the marker and concise name/number pairs, not entire verbose tuner records.
-    return (
-        "logcat -d -v brief -s FireTVChannelManager:I tvsdk_HbbTvTisSession:I "
-        "| sed -n '/" + marker + "/,$p' "
-        "| sed -nE '/" + marker + "/s/.*/MARKER_OK/p; "
-        "/tuneToChannel;.*display_name=/s/.*display_name=(.*) display_number=([0-9]+).*/TUNER|\\2|\\1/p'"
-    )
-
-
-def parse_fresh_tuner_log(raw):
-    if "MARKER_OK" not in raw.splitlines():
-        return None
-    matches = re.findall(r"(?m)^TUNER\|([0-9]+)\|([^\r\n]+)$", raw)
-    return (int(matches[-1][0]), matches[-1][1]) if matches else None
 
 
 async def tune_verified(manager, number, name, channel_id):
-    """Shared tune implementation; caller holds the manager lock."""
+    """Use a verified channel list; acknowledge key dispatch, not playback."""
     if manager.cancel:
         raise HomeAssistantError("Senderwahl abgebrochen.")
-    marker = "FCM_" + uuid.uuid4().hex
-    result = await manager.command(fast_tune_command(number, marker))
+    result = await manager.command(fast_tune_command(number))
     lines = result.splitlines()
     if "TV_OFF" in lines:
         raise HomeAssistantError("Fernseher zuerst einschalten.")
     if "NOT_LIVE_TV" in lines:
         raise HomeAssistantError("Bitte zuerst Live-TV öffnen. Kein Tastendruck gesendet.")
     if "SENT" not in lines:
-        raise HomeAssistantError("Senderbefehl konnte nicht bestätigt werden.")
-
-    # Check immediately, then wait only while a fresh matching event is absent.
-    # No unconditional two-second wait; no additional key presses on timeout.
-    deadline = asyncio.get_running_loop().time() + 6
-    observed = None
-    command = fresh_tuner_command(marker)
-    while True:
-        if manager.cancel:
-            raise HomeAssistantError("Senderwahl abgebrochen.")
-        raw = await manager.command(command)
-        current = parse_fresh_tuner_log(raw)
-        if current:
-            observed = current
-            if observed[0] == number and normalized(observed[1]) == normalized(name):
-                return {"confirmed": True, "channel_id": channel_id, "number": number, "name": name}
-        remaining = deadline - asyncio.get_running_loop().time()
-        if remaining <= 0:
-            break
-        await asyncio.sleep(min(0.35, remaining))
-    detail = f" Tuner meldet {observed[0]} – {observed[1]}." if observed else ""
-    raise HomeAssistantError(f"Senderbefehl {number} – {name} gesendet, aber nicht verifiziert." + detail)
+        raise HomeAssistantError("Senderbefehl konnte nicht gesendet werden.")
+    return {"sent": True, "channel_id": channel_id, "number": number, "name": name}
