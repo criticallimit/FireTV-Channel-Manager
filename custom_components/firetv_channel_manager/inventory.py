@@ -131,3 +131,41 @@ async def inspect_channel_overview(manager):
             except HomeAssistantError:
                 await asyncio.sleep(1)
         raise HomeAssistantError("Übersicht der Senderverwaltung konnte nicht gelesen werden.")
+
+
+def parse_favorites_editor(xml):
+    """Read the visible shared editor without assuming a complete list."""
+    root = menu_root(xml)
+    prefix = "com.amazon.tv.livetv:id/"
+    def nodes(parent, resource):
+        return [n for n in parent.iter("node") if n.get("resource-id") == prefix + resource]
+    if not nodes(root, "layout_channel_management_custom_station_editor_root"):
+        raise HomeAssistantError("Gemeinsame Favoritenverwaltung nicht erkannt.")
+    tabs = [{"label": n.get("text", ""), "selected": n.get("selected") == "true"}
+            for n in nodes(root, "favorite_manager_tab_text") if n.get("text")]
+    selected = [tab["label"] for tab in tabs if tab["selected"]]
+    if len(selected) != 1:
+        raise HomeAssistantError("Ausgewählte Sendergruppe nicht eindeutig.")
+    title = nodes(root, "select_all_row_title")
+    heading = title[0].get("text", "") if len(title) == 1 else ""
+    rows = []
+    for row in nodes(root, "layout_channel_management_station_row_root"):
+        def field(resource):
+            matches = nodes(row, resource)
+            return matches[0].get("text", "").strip() if len(matches) == 1 else ""
+        number, name, provider = (field("station_row_number"), field("station_row_title"),
+                                  field("station_row_provider_name_title"))
+        if not name:
+            continue
+        description = row.get("text", "")
+        selected_flag = (True if "Kontrollkästchen ausgewählt" in description else
+                         False if "Kontrollkästchen nicht ausgewählt" in description else None)
+        # Keep the original display title and number, not an assumed tuning ID.
+        rows.append({"display_number": number or None, "display_title": name,
+                     "provider": provider or None, "favorite": selected_flag,
+                     "encrypted": "Verschlüsselt" in description})
+    total_match = re.fullmatch(r"Alle Favoriten \((\d+)\)", heading)
+    return {"tabs": tabs, "selected_tab": selected[0], "heading": heading,
+            "favorite_total": int(total_match.group(1)) if total_match else None,
+            "can_reorder_visible": bool(nodes(root, "change_order_button")),
+            "rows": rows, "scope": "visible_editor_only", "complete_inventory": False}

@@ -354,3 +354,34 @@ class ChannelOverviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(rows["ARD Mediathek"]["subtitle"])
         self.assertIsNone(result["displayed_total"])
         self.assertFalse(result["complete_inventory"])
+
+
+    def test_shared_favorites_editor_keeps_provider_and_display_number(self):
+        from fcm_test.inventory import parse_favorites_editor
+        prefix = "com.amazon.tv.livetv:id/"
+        def n(text, ident, selected=False):
+            return f'<node resource-id="{prefix}{ident}" text="{text}" selected="{str(selected).lower()}"/>'
+        parts = [
+            n("", "layout_channel_management_custom_station_editor_root"),
+            n("Alle Favoriten (50)", "favorite_manager_tab_text", True),
+            n("HD+", "favorite_manager_tab_text"),
+            n("Prime Video", "favorite_manager_tab_text"),
+            n("ARD Mediathek", "favorite_manager_tab_text"),
+            n("Alle Favoriten (50)", "select_all_row_title"),
+            n("", "change_order_button"),
+            f'<node resource-id="{prefix}layout_channel_management_station_row_root" text="2, ZDF HD • 2, Kontrollkästchen ausgewählt, Zu Favoriten hinzugefügt">',
+            n("2", "station_row_number"), n("ZDF HD • 2", "station_row_title"),
+            n("HD+", "station_row_provider_name_title"), "</node>",
+            f'<node resource-id="{prefix}layout_channel_management_station_row_root" text="Kontrollkästchen nicht ausgewählt">',
+            n("", "station_row_number"), n("Example stream", "station_row_title"),
+            n("Prime Video", "station_row_provider_name_title"), "</node>",
+        ]
+        result = parse_favorites_editor("<hierarchy>" + "".join(parts) + "</hierarchy>")
+        self.assertEqual(result["favorite_total"], 50)
+        self.assertTrue(result["can_reorder_visible"])
+        self.assertEqual(result["rows"][0]["display_title"], "ZDF HD • 2")
+        self.assertEqual(result["rows"][0]["display_number"], "2")
+        self.assertTrue(result["rows"][0]["favorite"])
+        self.assertIsNone(result["rows"][1]["display_number"])
+        self.assertFalse(result["rows"][1]["favorite"])
+        self.assertFalse(result["complete_inventory"])

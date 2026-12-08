@@ -32,3 +32,13 @@ and orderable_row_subtitle resource IDs. Parse these by native resource IDs.
 The current total is unknown; do not treat 1535 as confirmed. No universal
 export option is visible in the supplied part of the overview. Inspect the
 cross-source favourites editor without modifying membership or order.
+
+### Shared favorites editor
+
+Real XML shows the selected All Favorites (50) tab, provider tabs HD+, Prime
+Video, ARD Mediathek, ZDF, Joyn, Zattoo, Pluto TV, and a Change Order button.
+Each visible station row has separate display number, display title and
+provider resource IDs. Only eight HD+ rows were visible in the capture.
+These are display values, not verified unique tuning identifiers. Do not
+assume the list contains all channels or that the provider tabs expose
+native export/import. Read-only parser added; no favorite mutations.
