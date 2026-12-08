@@ -3,13 +3,13 @@
   "name": "Fire TV Channel Manager",
   "version": "0.2.0-beta.5",
   "config_flow": true,
-  "dependencies": [
-    "androidtv"
-  ],
   "documentation": "https://github.com/criticallimit/FireTV-Channel-Manager",
   "issue_tracker": "https://github.com/criticallimit/FireTV-Channel-Manager/issues",
   "codeowners": [
     "@criticallimit"
   ],
-  "iot_class": "local_polling"
+  "iot_class": "local_polling",
+  "requirements": [
+    "adb-shell[async]==0.4.4"
+  ]
 }

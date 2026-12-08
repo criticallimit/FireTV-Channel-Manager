@@ -548,3 +548,46 @@ class ProgrammeNumberTests(unittest.IsolatedAsyncioTestCase):
             manager.command.assert_awaited_once()
             await entity.async_will_remove_from_hass()
             self.assertIsNone(manager.programme_refresh)
+
+
+class DirectTransportTests(unittest.IsolatedAsyncioTestCase):
+    def test_exact_interface_mac_and_magic_packet(self):
+        from fcm_test.transport import interface_mac, magic_packet, validated_host
+        data = ("2: eth0 inet 192.168.178.85/24 scope global eth0\n"
+                "3: wlan0 inet 192.168.178.86/24 scope global wlan0\n"
+                "2: eth0: <UP> mtu 1500 link/ether 02:11:22:33:44:55 brd ff:ff:ff:ff:ff:ff\n"
+                "3: wlan0: <UP> mtu 1500 link/ether 04:11:22:33:44:66 brd ff:ff:ff:ff:ff:ff")
+        self.assertEqual(interface_mac("192.168.178.85", data), "02:11:22:33:44:55")
+        self.assertIsNone(interface_mac("192.168.178.99", data))
+        self.assertEqual(magic_packet("02:11:22:33:44:55"),
+                         b"\xff"*6 + bytes.fromhex("021122334455")*16)
+        self.assertEqual(validated_host(" 192.168.178.85 "), "192.168.178.85")
+        for value in ("127.0.0.1", "224.1.1.1", "0.0.0.0", "bad"):
+            with self.assertRaises(ValueError):
+                validated_host(value)
+
+    async def test_command_does_not_repeat_failed_mutation(self):
+        from unittest.mock import AsyncMock
+        from fcm_test.transport import DirectADB
+        transport = DirectADB(types.SimpleNamespace(), "192.168.178.85")
+        device = types.SimpleNamespace(available=True, shell=AsyncMock(side_effect=OSError()),
+                                       close=AsyncMock())
+        transport.device = device
+        with self.assertRaises(RuntimeError):
+            await transport.command("input keyevent 23")
+        device.shell.assert_awaited_once()
+        device.close.assert_awaited_once()
+        self.assertIsNone(transport.device)
+
+    async def test_discovery_uses_exact_mac(self):
+        from unittest.mock import AsyncMock
+        from fcm_test.transport import DirectADB
+        hass = types.SimpleNamespace(async_add_executor_job=AsyncMock())
+        transport = DirectADB(hass, "192.168.178.85")
+        transport.command = AsyncMock(return_value="FCM_ADB_OK\nXiaomi\nL75MB-FPEU\nFCM_NETWORK\n"
+            "2: eth0 inet 192.168.178.85/24 scope global eth0\n"
+            "2: eth0: <UP> mtu 1500 link/ether 02:11:22:33:44:55 brd ff:ff:ff:ff:ff:ff\n")
+        result = await transport.discover()
+        self.assertEqual(result["mac"], "02:11:22:33:44:55")
+        self.assertEqual(result["model"], "L75MB-FPEU")
+        hass.async_add_executor_job.assert_not_awaited()

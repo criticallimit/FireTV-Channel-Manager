@@ -52,7 +52,9 @@ async def async_setup_entry(hass, entry):
     try:
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     except Exception:
-        hass.data[DOMAIN].pop(entry.entry_id, None)
+        manager = hass.data[DOMAIN].pop(entry.entry_id, None)
+        if manager and manager.transport is not None:
+            await manager.transport.close()
         raise
     # Remove only the replaced text/select control, not other user entities.
     for item in er.async_entries_for_config_entry(registry, entry.entry_id):
@@ -64,7 +66,9 @@ async def async_setup_entry(hass, entry):
 
 async def async_unload_entry(hass, entry):
     if await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
-        hass.data[DOMAIN].pop(entry.entry_id, None)
+        manager = hass.data[DOMAIN].pop(entry.entry_id, None)
+        if manager and manager.transport is not None:
+            await manager.transport.close()
         if not hass.data[DOMAIN]:
             hass.services.async_remove(DOMAIN, "tune_channel")
             hass.services.async_remove(DOMAIN, "inspect_channel_overview")

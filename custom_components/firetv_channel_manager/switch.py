@@ -24,6 +24,12 @@ class TelevisionSwitch(SwitchEntity):
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
+        if self.manager.transport is not None:
+            state = await self.manager.power_state()
+            self._attr_available = True
+            self._attr_is_on = state == "on" if state in ("on", "off") else None
+            self.async_write_ha_state()
+            return
         self.async_on_remove(async_track_state_change_event(
             self.hass, [self.manager.entity], self._source_changed
         ))
@@ -59,8 +65,8 @@ class TelevisionSwitch(SwitchEntity):
                     state = await self.manager.power_state()
                 except Exception:
                     state = "unknown"
-                self._attr_available = state in ("on", "off")
-                self._attr_is_on = state == "on" if self._attr_available else None
+                self._attr_available = self.manager.transport is not None or state in ("on", "off")
+                self._attr_is_on = state == "on" if state in ("on", "off") else None
                 self.async_write_ha_state()
 
     async def async_turn_on(self, **kwargs):

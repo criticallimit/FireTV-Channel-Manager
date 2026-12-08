@@ -4,6 +4,7 @@ on:
     branches:
       - feature/verified-channel-tuning
       - feature/multi-source-channel-management
+      - feature/standalone-adb-wol
   pull_request:
     paths:
       - 'custom_components/firetv_channel_manager/**'

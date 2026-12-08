@@ -10,6 +10,7 @@ from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.storage import Store
 from .guide_sync import prepare, stage, export_paths, read_verified, compare_exports, diagnose_saved
 from .controls import REMOTE_KEYS, press_remote_key
+from .transport import DirectADB
 from .broadcast_plan import save_broadcast_preview, plan_broadcast_restore
 from .broadcast_experimental import run_experimental
 from .inventory import (read_broadcast_overview, require_verified_sync_groups,
@@ -50,7 +51,9 @@ def import_completed(labels, filename, count):
 class Manager:
     def __init__(self, hass, entry):
         self.hass = hass
-        self.entity = entry.data["entity_id"]
+        self.entity = entry.data.get("entity_id")
+        self.host = entry.data.get("host")
+        self.transport = DirectADB(hass, self.host, entry.data.get("mac")) if self.host else None
         self.store = Store(hass, 1, DOMAIN + "." + entry.entry_id)
         self.lock = asyncio.Lock()
         self.notification_id = DOMAIN + "_" + entry.entry_id
@@ -60,6 +63,8 @@ class Manager:
         persistent_notification.async_create(self.hass, message, title="Fire TV Channel Manager", notification_id=self.notification_id)
 
     async def command(self, command):
+        if self.transport is not None:
+            return await self.transport.command(command)
         try:
             result = await asyncio.wait_for(self.hass.services.async_call("androidtv", "adb_command", {"entity_id": self.entity, "command": command}, blocking=True, return_response=True), timeout=45)
         except TimeoutError as exc:
@@ -78,6 +83,8 @@ class Manager:
                 return "off" if match.group(1) in ("Asleep", "Dozing") else "on"
         except Exception:
             pass
+        if getattr(self, "transport", None) is not None:
+            return "unknown"
         state = self.hass.states.get(self.entity)
         if state is not None:
             if state.state in ("off", "standby"):
@@ -99,6 +106,10 @@ class Manager:
         if expected not in ("on", "off"):
             raise ValueError("Invalid power state")
         if await self.power_state() == expected:
+            return
+        if expected == "on" and getattr(self, "transport", None) is not None:
+            await self.transport.wake()
+            await self.wait_power("on", timeout=40)
             return
         if expected == "on":
             try:
@@ -125,23 +136,24 @@ class Manager:
         try:
             if woke:
                 self.notify("Fernseher wird automatisch eingeschaltet.")
-                try:
-                    await self.hass.services.async_call("media_player", "turn_on", {"entity_id": self.entity}, blocking=True)
-                except Exception:
-                    await self.command("input keyevent 224")
-                try:
-                    await self.wait_power("on", timeout=20)
-                except HomeAssistantError:
-                    if self.cancel:
-                        raise
-                    await self.command("input keyevent 224")
-                    await self.wait_power("on")
+                if getattr(self, "transport", None) is not None:
+                    await self.set_power("on")
+                else:
+                    try:
+                        await self.hass.services.async_call("media_player", "turn_on", {"entity_id": self.entity}, blocking=True)
+                    except Exception:
+                        await self.command("input keyevent 224")
+                    try:
+                        await self.wait_power("on", timeout=20)
+                    except HomeAssistantError:
+                        if self.cancel:
+                            raise
+                        await self.command("input keyevent 224")
+                        await self.wait_power("on")
                 await asyncio.sleep(3)
             await operation()
             complete = True
         finally:
-            # Import selection requires manual confirmation. Do not shut down
-            # while that dialog is open, but restore on an error.
             if woke and (restore or not complete):
                 try:
                     if await self.power_state() != "off":
