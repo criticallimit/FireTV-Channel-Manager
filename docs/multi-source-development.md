@@ -49,3 +49,12 @@ semicolon-separated number;name;DVB triplet. Implement read-only recognition
 and TXT discovery, preserve raw bytes. The sample is a public user report,
 not a verified import on the current Xiaomi model. Cable format remains
 unknown; do not activate unverified native imports.
+
+## Restore preflight
+
+The existing restore button now checks a fresh complete native archive
+against the saved complete original for non-HD+ configurations. It compares
+every native field except the programme number, verifies checksums, and
+reports missing or changed records per group. No writes are authorized by
+this local plan. Original archives remain unchanged. Actual device import
+behavior and programme number semantics remain the release blocker.

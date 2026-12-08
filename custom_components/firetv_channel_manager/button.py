@@ -10,7 +10,7 @@ from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.storage import Store
 from .guide_sync import prepare, stage, export_paths, read_verified, compare_exports, diagnose_saved
 from .controls import REMOTE_KEYS, press_remote_key
-from .broadcast_plan import save_broadcast_preview
+from .broadcast_plan import save_broadcast_preview, plan_broadcast_restore
 from .inventory import (read_broadcast_overview, require_verified_sync_groups,
                         verify_broadcast_export, configured_broadcast_groups, backup_broadcast_groups)
 import hashlib
@@ -440,7 +440,21 @@ class Manager:
         active = configured_broadcast_groups(overview)
         if len(active) != 1 or active[0]["native_export"] != "verified_hdplus":
             if original:
-                raise HomeAssistantError("Wiederherstellung für diese Broadcast-Listen noch nicht verifiziert. Keine Sender verändert.")
+                data = await self.store.async_load() or {}
+                saved = data.get("broadcast_original")
+                if not saved:
+                    raise HomeAssistantError("Vollständige Broadcast-Originalsicherung fehlt. Keine Sender verändert.")
+                archive = await backup_broadcast_groups(self, overview)
+                if not archive["complete"]:
+                    raise HomeAssistantError("Aktueller Broadcast-Export unvollständig. Keine Sender verändert.")
+                report = plan_broadcast_restore(saved, archive)
+                data = await self.store.async_load() or {}
+                data["broadcast_restore_preview"] = report
+                await self.store.async_save(data)
+                if not report["same_inventory"]:
+                    raise HomeAssistantError("Broadcast-Senderbestand hat sich geändert. Wiederherstellung gestoppt.")
+                raise HomeAssistantError(f"Original und aktueller Broadcast-Bestand geprüft: {report['current_count']} Sender. "
+                                         "Nativer Import noch nicht verifiziert. Keine Sender verändert.")
             archive = await backup_broadcast_groups(self, overview)
             count = sum(e["verified_count"] or 0 for e in archive["groups"])
             message = f"Broadcast-Sicherung: {count} von {archive['expected_count']} Sendern geprüft."

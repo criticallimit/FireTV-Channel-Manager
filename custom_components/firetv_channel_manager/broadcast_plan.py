@@ -76,3 +76,51 @@ async def save_broadcast_preview(manager, archive):
     data["broadcast_preview"] = report
     await manager.store.async_save(data)
     return report
+
+
+def plan_broadcast_restore(original, current):
+    """Validate all original bytes and station identities before any restore.
+
+    This is a local readiness report, not a native import authorization.
+    """
+    before = broadcast_catalog(original)
+    now = broadcast_catalog(current)
+    original_groups = {g["label"]: g for g in original["groups"]}
+    current_groups = {g["label"]: g for g in current["groups"]}
+    labels = sorted(set(original_groups) | set(current_groups))
+    groups = []
+    for label in labels:
+        old_group, new_group = original_groups.get(label), current_groups.get(label)
+        old_records = [r for r in before if r["group"] == label]
+        new_records = [r for r in now if r["group"] == label]
+        # Compare all native columns other than programme number, not just
+        # channel names or guessed cross-provider identities.
+        def inventory(group):
+            import csv
+            import io
+            if group is None:
+                return None, Counter()
+            raw = base64.b64decode(group["base64"], validate=True)
+            fmt, _ = parse_broadcast_export(
+                {"label": label, "channel_count": group["expected_count"]}, raw)
+            rows = list(csv.reader(io.StringIO(raw.decode("utf-8-sig"), newline=""),
+                                   delimiter=";" if fmt == "native_txt3" else ",", strict=True))
+            slot = 0 if fmt == "native_txt3" else 1
+            return fmt, Counter(tuple(r[:slot] + r[slot+1:]) for r in rows)
+
+        old_format, old_inventory = inventory(old_group)
+        new_format, new_inventory = inventory(new_group)
+        unchanged = (old_group is not None and new_group is not None and
+                     old_format == new_format and old_inventory == new_inventory)
+        groups.append({"label": label, "original_count": len(old_records),
+                       "current_count": len(new_records), "same_inventory": unchanged,
+                       "removed_records": sum((old_inventory - new_inventory).values()),
+                       "added_records": sum((new_inventory - old_inventory).values()),
+                       "original_sha256": old_group.get("sha256") if old_group else None,
+                       "import_verified": bool(old_group and new_group and
+                                               old_group.get("import_verified") and
+                                               new_group.get("import_verified"))})
+    return {"scope": "broadcast_only", "original_count": len(before),
+            "current_count": len(now), "groups": groups,
+            "same_inventory": all(g["same_inventory"] for g in groups),
+            "import_ready": False}

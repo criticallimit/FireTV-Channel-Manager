@@ -389,3 +389,27 @@ class BroadcastOverviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(p.endswith(".txt") for p in paths))
         manager.command = AsyncMock(side_effect=[volume, listing])
         self.assertEqual(len(await export_paths(manager)), 1)
+
+
+    def test_restore_plan_checks_all_native_fields_and_group_membership(self):
+        from fcm_test.broadcast_plan import plan_broadcast_restore
+        def group(label, raw, count):
+            return {"label": label, "base64": base64.b64encode(raw).decode(),
+                    "sha256": hashlib.sha256(raw).hexdigest(),
+                    "expected_count": count, "import_verified": label == "HD+"}
+        sat = b",1,,a,ZDF HD,DAS1,1\n"
+        dvbt = b"40;n-tv HD;8468-16385-16900\r\n"
+        original = {"complete": True, "expected_count": 2, "groups": [
+            group("HD+", sat, 1), group("Terrestrische Sender", dvbt, 1)]}
+        current = {"complete": True, "expected_count": 2, "groups": [
+            group("HD+", sat.replace(b",1,,", b",2,,"), 1),
+            group("Terrestrische Sender", dvbt.replace(b"40;", b"4;"), 1)]}
+        report = plan_broadcast_restore(original, current)
+        self.assertTrue(report["same_inventory"])
+        self.assertFalse(report["import_ready"])
+        self.assertEqual(report["current_count"], 2)
+        current["groups"][0] = group("HD+", sat.replace(b"DAS1,1", b"DAS1,0"), 1)
+        self.assertFalse(plan_broadcast_restore(original, current)["same_inventory"])
+        current["groups"][0] = group("HD+", sat, 1)
+        current["groups"][1] = group("Kabelsender", dvbt, 1)
+        self.assertFalse(plan_broadcast_restore(original, current)["same_inventory"])
