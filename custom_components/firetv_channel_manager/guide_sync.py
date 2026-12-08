@@ -325,7 +325,7 @@ def diagnose_csv(original, target, actual):
         return {"counts": [len(left),len(right)], "inventory_equal": Counter(r[3] for r in left) == Counter(r[3] for r in right), "unique_ids": len(unique), "ambiguous_ids": len(keys)-len(unique), "column_changes": changes, "same_records": Counter(map(tuple,left)) == Counter(map(tuple,right)), "same_number_order": [r[3] for r in sorted(left,key=lambda r:int(r[1]))] == [r[3] for r in sorted(right,key=lambda r:int(r[1]))], "same_file_order": [r[3] for r in left] == [r[3] for r in right], "details": details}
     return {a+"_"+b:compare(a,b) for a,b in (("original","target"),("original","actual"),("target","actual"))}
 
-async def diagnose_saved(manager):
+async def diagnose_saved(manager, notify=True):
     data = await manager.store.async_load() or {}
     original = data.get("native_original") or {}
     verification = data.get("last_verification") or {}
@@ -354,4 +354,7 @@ async def diagnose_saved(manager):
     if report["original_actual"]["same_records"] and not report["target_actual"]["same_records"]:
         lines.append("Ist entspricht exakt dem Original, nicht der Soll-Datei. Importwirkung nicht nachgewiesen.")
     lines.append("Alle Detailabweichungen lokal gespeichert.")
-    manager.notify("\n".join(lines))
+    data["csv_diagnosis_text"] = "\n".join(lines)
+    await manager.store.async_save(data)
+    if notify:
+        manager.notify(data["csv_diagnosis_text"])
