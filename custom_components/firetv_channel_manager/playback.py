@@ -45,6 +45,11 @@ CURRENT_COMMAND = (
     "echo FCM_TUNE_EVENTS; logcat -d -t 3000 -v epoch -s tvsdk_HbbTvTisSession:I StationTuner:V '*:S' 2>/dev/null; "
     "echo FCM_END"
 )
+STARTUP_COMMAND = CURRENT_COMMAND.replace(
+    "logcat -d -t 3000 -v epoch -s tvsdk_HbbTvTisSession:I StationTuner:V '*:S' 2>/dev/null;",
+    "logcat -d -v epoch -s tvsdk_HbbTvTisSession:I '*:S' 2>/dev/null "
+    "| grep 'onChannelChanged' | tail -n 80;"
+)
 LIVE = re.compile(r"com\.amazon\.tv\.livetv/\.TvChannelsPlayerActivity(?:Alias)?(?:[\s}]|$)")
 EVENT = re.compile(r"^\s*(\d{9,}(?:\.\d+)?)\s+(\d+)\s+\d+\s+[VDIWEF]\s+StationTuner\s*:\s*Tune to\s+(.+?)\s*$")
 INPUT_KIND = {"satellite": "satellite", "cable": "cable", "terrestrial": "terrestrial"}
@@ -134,12 +139,15 @@ class PlaybackTracker:
             self.watermark = max(self.watermark or 0, self.last_event)
         self.session = self.last = self.last_event = None
 
-    def update(self, sections, rows=()):
+    def update(self, sections, rows=(), *, startup=False):
         session, status = current_session(sections)
         if session is None:
             self.reset()
             return {"name": None, "status": status}
         identity = (session["id"], session["pid"], session["kind"])
+        # Only the first acquisition (not a subsequent source/session change)
+        # may infer an existing channel from retained native tuner history.
+        initial_history = startup and self.session is None and self.watermark is None
         new_session = identity != self.session
         if new_session:
             self.reset()
@@ -158,6 +166,12 @@ class PlaybackTracker:
                     if native is not None:
                         matches.append(native)
                         continue
+                    # An event with another delivery type or invalid service
+                    # supersedes older candidates; never resurrect a prior TV channel.
+                    unmatched = NATIVE_EVENT.fullmatch(line)
+                    if unmatched is not None:
+                        matches.append((float(unmatched[1]), None))
+                        continue
                     match = EVENT.fullmatch(line)
                     if match and match[2] == session["pid"] and session["pid"] in process_ids:
                         name = match[3].strip()
@@ -168,11 +182,18 @@ class PlaybackTracker:
                         matches.append((float(match[1]), result))
             if matches:
                 stamp, result = max(matches, key=lambda x: x[0])
-                # The TV clock is integer seconds; tolerate rounding by one
-                # second. Do not initialize a new session from old log data.
-                if -1 <= now - stamp <= 30 and (self.last_event is None or stamp > self.last_event) and (self.watermark is None or stamp > self.watermark):
+                # Old native events are useful at HA startup when the TV
+                # is already playing. They are evidence of the last known
+                # selection, not an independently queried current channel.
+                native_history = initial_history and result is not None and "service_id" in result
+                age = now - stamp
+                newer_in_same_session = not new_session and self.last_event is not None
+                if age >= -1 and (age <= 30 or native_history or newer_in_same_session) and (self.last_event is None or stamp > self.last_event) and (self.watermark is None or stamp > self.watermark):
                     self.last_event = stamp
                     self.last = result
+                    if self.last is not None and native_history and age > 30:
+                        self.last = dict(self.last, evidence="retained_tuner_event",
+                                         event_age_seconds=int(age))
             if self.last and self.last.get("source") == "active_session":
                 self.last = None
         result = dict(self.last or {"name": None})

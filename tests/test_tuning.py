@@ -753,3 +753,34 @@ class NativeTunerEventTests(CurrentChannelTrackerTests):
         self.assertEqual(tracker.update(self.sections(self.native()))["name"], "ZDF HD")
         self.assertIsNone(tracker.update(self.sections(self.native(), activity="mResumedActivity: other.app/.Main"))["name"])
         self.assertIsNone(tracker.update(self.sections(self.native(), clock="1796749201"))["name"])
+
+
+class StartupPlaybackTests(NativeTunerEventTests):
+    def test_already_running_channel_from_retained_history(self):
+        from fcm_test.playback import PlaybackTracker, STARTUP_COMMAND
+        tracker = PlaybackTracker()
+        result = tracker.update(self.sections(self.native(), clock="1796760000"), startup=True)
+        self.assertEqual(result["name"], "ZDF HD")
+        self.assertEqual(result["number"], 2)
+        self.assertEqual(result["evidence"], "retained_tuner_event")
+        self.assertGreater(result["event_age_seconds"], 10000)
+        self.assertIn("logcat -d -v epoch", STARTUP_COMMAND)
+        self.assertNotIn("-t 3000", STARTUP_COMMAND)
+        self.assertEqual(tracker.update(self.sections("", clock="1796760015"))["name"], "ZDF HD")
+
+    def test_startup_does_not_infer_without_active_session_or_history(self):
+        from fcm_test.playback import PlaybackTracker
+        self.assertIsNone(PlaybackTracker().update(self.sections("", clock="1796760000"), startup=True)["name"])
+        self.assertIsNone(PlaybackTracker().update(self.sections(self.native(), power="Asleep"), startup=True)["name"])
+        self.assertIsNone(PlaybackTracker().update(self.sections(self.native(), activity="mResumedActivity: other.app/.Main"), startup=True)["name"])
+
+    def test_latest_other_delivery_prevents_replaying_old_channel(self):
+        from fcm_test.playback import PlaybackTracker
+        events = self.native() + "\n" + self.native("1796749250.555", delivery="TYPE_DVB_T2")
+        self.assertIsNone(PlaybackTracker().update(self.sections(events, clock="1796760000"), startup=True)["name"])
+
+    def test_retained_history_not_reused_after_session_change(self):
+        from fcm_test.playback import PlaybackTracker
+        tracker = PlaybackTracker()
+        self.assertEqual(tracker.update(self.sections(self.native(), clock="1796760000"), startup=True)["name"], "ZDF HD")
+        self.assertIsNone(tracker.update(self.sections(self.native(), clock="1796760015", session="other"), startup=True)["name"])
