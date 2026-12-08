@@ -24,12 +24,14 @@ def station_key(name):
 def quality(name):
     return 2 if re.search(r"\sHD$", name, re.I) else 0 if re.search(r"\sUHD$", name, re.I) else 1
 
-def build_preview(rows, guide):
+def select_stations(rows, guide):
     if not rows or any(len(row) != 7 or not row[1].isdigit() or not row[3] or not row[4] for row in rows):
         raise HomeAssistantError("Unbekanntes HD+-CSV-Format; keine Änderung.")
     if len({int(row[1]) for row in rows}) != len(rows) or any(int(row[1]) < 1 for row in rows):
         raise HomeAssistantError("Doppelte Programmplätze; keine Änderung.")
     regional = {"ndr": "NDR FS NDS HD", "wdr": "WDR HD Duisburg", "mdr": "MDR Thüringen HD", "rbb": "rbb Berlin HD", "br": "BR Fernsehen Süd HD", "swr": "SWR BW HD", "hr": "hr-fernsehen HD"}
+    keys = [station_key(row[4]) for row in rows]
+    names = [normalized(row[4]) for row in rows]
     chosen = []
     preview = []
     used = set()
@@ -38,18 +40,19 @@ def build_preview(rows, guide):
     for pos, channel in enumerate(guide, 1):
         name = channel["name"]
         key = station_key(name)
-        matches = [i for i, row in enumerate(rows) if station_key(row[4]) == key]
+        matches = [i for i, value in enumerate(keys) if value == key]
         if key in regional:
-            preferred = [i for i, row in enumerate(rows) if normalized(row[4]) == normalized(regional[key])]
+            preferred_name = normalized(regional[key])
+            preferred = [i for i, value in enumerate(names) if value == preferred_name]
             if preferred:
                 matches = preferred
         if not matches and key in {"wdr", "ndr", "mdr", "rbb", "br", "swr", "hr", "srfernsehen"}:
-            candidates = [i for i, row in enumerate(rows) if station_key(row[4]).startswith(key)]
+            candidates = [i for i, value in enumerate(keys) if value.startswith(key)]
             preview.append(f"{pos}. {name}: Regionalvarianten: " + ", ".join(dict.fromkeys(rows[i][4] for i in candidates))[:600] if candidates else f"{pos}. {name}: nicht gefunden")
             continue
         if not matches:
             hints = {"radiobrementv": ("bremen",), "euronews": ("euronews",), "pro7maxx": ("maxx",), "weltderwunder": ("wunder",)}.get(key, ())
-            candidates = [row[4] for row in rows if any(h in normalized(row[4]) for h in hints)]
+            candidates = [row[4] for row, value in zip(rows, names) if any(h in value for h in hints)]
             preview.append(f"{pos}. {name}: nicht gefunden" + ("; mögliche Alternativen: " + ", ".join(dict.fromkeys(candidates))[:600] if candidates else ""))
             continue
         best_quality = max(quality(rows[i][4]) for i in matches)
@@ -65,6 +68,12 @@ def build_preview(rows, guide):
         chosen.append(idx)
         note = " [Regionalvorgabe]" if key in regional else " [bisher niedrigster Programmplatz]" if len(best) > 1 else ""
         preview.append(f"{pos}. {name} -> {rows[idx][4]} (bisher {rows[idx][1]})" + note)
+    return chosen, preview
+
+
+def build_preview(rows, guide):
+    chosen, preview = select_stations(rows, guide)
+    used = set(chosen)
     # Rebuild the entire permutation, not just selected examples.
     remaining = sorted((i for i in range(len(rows)) if i not in used), key=lambda i: int(rows[i][1]))
     permutation = chosen + remaining
@@ -145,7 +154,7 @@ def native_candidate(raw, planned):
         raise HomeAssistantError("Native CSV-Rückprüfung fehlgeschlagen.")
     return candidate
 
-async def prepare(manager, notify=True, source_path=None):
+async def prepare(manager, notify=True, source_path=None, source_raw=None):
     if not manager.hass.services.has_service("tv_guide", "get_personal_channels"):
         raise HomeAssistantError("TV Guide ist nicht geladen.")
     payload = await manager.hass.services.async_call("tv_guide", "get_personal_channels", {}, blocking=True, return_response=True)
@@ -176,23 +185,32 @@ async def prepare(manager, notify=True, source_path=None):
     name, uuid = max(files)
     path = "/storage/" + uuid + "/" + name
     quoted = shlex.quote(path)
-    size_raw = (await manager.command("wc -c < " + quoted)).strip()
-    if not size_raw.isdecimal() or not 0 < int(size_raw) <= 2_000_000:
-        raise HomeAssistantError("Ungültige CSV-Dateigröße.")
-    size = int(size_raw)
-    parts = []
-    for offset in range(0, size, 3072):
+    if source_raw is None:
+        size_raw = (await manager.command("wc -c < " + quoted)).strip()
+        if not size_raw.isdecimal() or not 0 < int(size_raw) <= 2_000_000:
+            raise HomeAssistantError("Ungültige CSV-Dateigröße.")
+        size = int(size_raw)
+        parts = []
+        for offset in range(0, size, 3072):
+            if manager.cancel:
+                raise HomeAssistantError("Vorgang abgebrochen.")
+            value = await manager.command(f"dd if={quoted} bs=3072 skip={offset // 3072} count=1 2>/dev/null | base64")
+            try:
+                part = base64.b64decode("".join(value.split()), validate=True)
+            except ValueError as exc:
+                raise HomeAssistantError("CSV-Übertragung fehlgeschlagen.") from exc
+            if len(part) != min(3072, size - offset):
+                raise HomeAssistantError("CSV-Übertragung unvollständig.")
+            parts.append(part)
+        raw = b"".join(parts)
+    else:
+        # The caller just read this exact export with read_verified().
+        # Keep the independent remote checksum below; do not download it twice.
+        if source_path != path or not isinstance(source_raw, bytes) or not 0 < len(source_raw) <= 2_000_000:
+            raise HomeAssistantError("Geprüfter Export nicht eindeutig.")
         if manager.cancel:
             raise HomeAssistantError("Vorgang abgebrochen.")
-        value = await manager.command(f"dd if={quoted} bs=3072 skip={offset // 3072} count=1 2>/dev/null | base64")
-        try:
-            part = base64.b64decode("".join(value.split()), validate=True)
-        except ValueError as exc:
-            raise HomeAssistantError("CSV-Übertragung fehlgeschlagen.") from exc
-        if len(part) != min(3072, size - offset):
-            raise HomeAssistantError("CSV-Übertragung unvollständig.")
-        parts.append(part)
-    raw = b"".join(parts)
+        raw = source_raw
     digest = hashlib.sha256(raw).hexdigest()
     remote = await manager.command("sha256sum " + quoted)
     if not remote.split() or remote.split()[0].lower() != digest:

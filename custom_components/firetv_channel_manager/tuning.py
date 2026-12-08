@@ -7,7 +7,7 @@ import re
 from time import monotonic
 
 from homeassistant.exceptions import HomeAssistantError
-from .guide_sync import build_preview
+from .guide_sync import select_stations
 from .inventory import parse_broadcast_export
 
 
@@ -73,7 +73,7 @@ def verified_rows(data):
 
 def resolve_channel(data, guide_channel):
     rows = verified_rows(data)
-    chosen, _, _ = build_preview(rows, [guide_channel])
+    chosen, _ = select_stations(rows, [guide_channel])
     if len(chosen) != 1:
         raise HomeAssistantError("Sender ist in der verifizierten TV-Liste nicht zugeordnet.")
     row = rows[chosen[0]]

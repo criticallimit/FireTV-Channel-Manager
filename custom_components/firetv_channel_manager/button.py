@@ -518,7 +518,7 @@ class Manager:
             if not compare_exports(previous, current)["same_inventory"]:
                 raise HomeAssistantError("Aktueller Senderbestand unterscheidet sich von der Originalsicherung. Wiederherstellung gestoppt.")
         else:
-            await prepare(self, notify=False, source_path=fresh_path)
+            await prepare(self, notify=False, source_path=fresh_path, source_raw=current)
         await stage(self, original=original)
         self.notify("2/4 – Native Importdatei öffnen.")
         await self.open_import()
