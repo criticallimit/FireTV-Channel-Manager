@@ -2,7 +2,6 @@
 import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
-from time import monotonic
 
 from homeassistant.components.sensor import SensorEntity
 from homeassistant.exceptions import HomeAssistantError
@@ -13,7 +12,6 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity, DataUpda
 
 from .playback import PlaybackReader, poll_seconds
 from .programme import CurrentProgrammeReader
-from .device_metadata import refresh_device_info
 from .followup import position, confirmed, immediate_report
 from .command_gate import background_slot
 
@@ -47,10 +45,8 @@ class PlaybackCoordinator(DataUpdateCoordinator):
         self._control_refresh_cancel = None
         self._control_generation = 0
         self._control_closed = False
-        self._metadata_ready = False
         self._bridge_cleanup_task = None
         self._bridge_cleanup_done = False
-        self._metadata_attempt_at = None
         self.reader = PlaybackReader(manager)
         self.programme_reader = CurrentProgrammeReader(hass)
         self._programme_task = None
@@ -71,14 +67,6 @@ class PlaybackCoordinator(DataUpdateCoordinator):
                 self.data = early
                 self.last_update_success = True
                 self.async_update_listeners()
-            if not self._metadata_ready and report.get("status") in ("live_tv", "unknown_channel", "not_live_tv", "not_broadcast"):
-                now = monotonic()
-                if self._metadata_attempt_at is None or now - self._metadata_attempt_at >= 600:
-                    self._metadata_attempt_at = now
-                    try:
-                        self._metadata_ready = await refresh_device_info(self.manager, self.entry_id)
-                    except Exception:
-                        _LOGGER.debug("Could not refresh television metadata", exc_info=True)
             if (getattr(self.manager, "transport", None) is not None
                     and report.get("status") in ("live_tv", "unknown_channel", "not_live_tv", "not_broadcast")
                     and not self._bridge_cleanup_done
@@ -99,7 +87,8 @@ class PlaybackCoordinator(DataUpdateCoordinator):
 
     def _cached_programme(self, report):
         previous = self.data or {}
-        if report.get("status") != "live_tv" or position(previous) != position(report):
+        if (report.get("status") != "live_tv" or position(previous) != position(report)
+                or previous.get("reception") != report.get("reception")):
             return None
         programme = previous.get("programme")
         if programme:

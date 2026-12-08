@@ -1412,7 +1412,7 @@ class NonBlockingProgrammeTests(unittest.IsolatedAsyncioTestCase):
         c = Coordinator()
         c.manager, c.entry, c.hass, c.entry_id = manager, entry, None, "test"
         c.reader, c.programme_reader = reader, Guide()
-        c._control_closed, c._metadata_ready, c._bridge_cleanup_done = False, True, True
+        c._control_closed, c._bridge_cleanup_done = False, True
         c._programme_task, c._programme_target, c._programme_generation = None, None, 0
         c.data, c.last_update_success = None, True
         c.async_update_listeners = lambda: changes.append(dict(c.data))
@@ -1434,3 +1434,18 @@ class NonBlockingProgrammeTests(unittest.IsolatedAsyncioTestCase):
             if c._programme_task is not None and not c._programme_task.done():
                 c._programme_task.cancel()
                 await asyncio.gather(c._programme_task, return_exceptions=True)
+
+
+class KissStatusPathTests(unittest.TestCase):
+    def test_no_extra_metadata_poll_or_event_transport(self):
+        import ast
+        root = Path(__file__).resolve().parents[1] / "custom_components/firetv_channel_manager"
+        source = (root / "sensor.py").read_text()
+        self.assertNotIn("refresh_device_info", source)
+        self.assertNotIn("_metadata_attempt_at", source)
+        self.assertNotIn("EventMonitor", source)
+        self.assertNotIn("install_bridge", (root / "transport.py").read_text())
+        method = next(n for n in ast.walk(ast.parse(source))
+                      if isinstance(n, ast.AsyncFunctionDef) and n.name == "_async_update_data")
+        awaited = [ast.unparse(n.value) for n in ast.walk(method) if isinstance(n, ast.Await)]
+        self.assertEqual(awaited, ["self.reader.read()"])

@@ -63,3 +63,6 @@ The playback and control implementation is restored to the pre-stream, pre-Bridg
 
 ## 1.0.27 regression corrections
 Restore the shared power-state observer and wake/source recovery based on the last confirmed inactive TV timestamp, which were lost in the rollback. No changes to the verified shell query, polling intervals, APK provisioning, or transport. Regression tests exercise actual reader recovery and switch publication.
+
+## KISS candidate (1.0.28-beta.1)
+Test-only prerelease. One shared TV snapshot, one ADB transport, no TV APK provisioning or extra event listener. The optional EPG lookup no longer blocks the coordinator; its tested worker publishes only the current channel's programme. Removed the separate recurring device metadata query from playback (existing device registry information is retained; new devices do not receive automatic firmware enrichment). The device-verified full log query, existing safety intervals, wake recovery, storage format, tuning, and channel management remain unchanged. The earlier experimental app is stopped by the existing guarded migration. No claim of physical speed improvement before device comparison; the stable 1.0.27 release remains unchanged.

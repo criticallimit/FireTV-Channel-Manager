@@ -1,17 +1,26 @@
-name: Build Marketplace release
+name: Build KISS test release
 on:
-  workflow_dispatch:
   push:
-    branches: [main]
+    branches: ['candidate/kiss-1.0.28']
     paths:
       - 'release-trigger.txt'
 concurrency:
-  group: marketplace-release
+  group: kiss-test-release
   cancel-in-progress: false
 permissions:
   contents: write
 jobs:
+  ha-coordinator:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - run: python -m pip install 'pytest-homeassistant==2026.11.0' 'adb-shell[async]==0.4.4'
+      - run: python -m pytest -p no:respx -o asyncio_mode=auto -o asyncio_default_fixture_loop_scope=function -o pythonpath=. tests/ha_coordinator_integration.py -v -s
   package:
+    needs: ha-coordinator
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -20,7 +29,7 @@ jobs:
           python -m compileall -q custom_components
           python -m unittest discover -s tests -p test_tuning.py -v
           python -m unittest discover -s tests -p test_standalone.py -v
-          python -c 'import json; assert json.load(open("custom_components/firetv_channel_manager/manifest.json"))["version"] == "1.0.27"'
+          python -c 'import json; assert json.load(open("custom_components/firetv_channel_manager/manifest.json"))["version"] == "1.0.28-beta.1"'
           python - <<'PY'
           import sys, types, runpy
           from collections import Counter
@@ -203,9 +212,9 @@ jobs:
           cd custom_components/firetv_channel_manager
           zip -r ../../firetv_channel_manager.zip . -x '*/__pycache__/*' '__pycache__/*' '*.apk'
       - run: |
-          if gh release view v1.0.27 --json assets --jq '.assets[].name' | grep -Fxq firetv_channel_manager.zip; then
+          if gh release view v1.0.28-beta.1 --json assets --jq '.assets[].name' | grep -Fxq firetv_channel_manager.zip; then
             echo "Release already published"; exit 0
           fi
-          gh release create v1.0.27 firetv_channel_manager.zip --target "$GITHUB_SHA" --title "1.0.27" --latest --notes "Small bugfixes"
+          gh release create v1.0.28-beta.1 firetv_channel_manager.zip --target "$GITHUB_SHA" --title "1.0.28-beta.1" --prerelease --notes "Small bugfixes"
         env:
           GH_TOKEN: ${{ github.token }}

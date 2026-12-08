@@ -15,7 +15,6 @@ async def test_slow_guide_cannot_block_actual_coordinator(hass):
     entry.add_to_hass(hass)
     manager = SimpleNamespace(transport=None)
     coordinator = PlaybackCoordinator(hass, entry, manager)
-    coordinator._metadata_ready = True
     reports = [
         {"status": "live_tv", "name": "ZDF HD", "number": 2, "reception": "satellite"},
         {"status": "live_tv", "name": "VOX HD", "number": 9, "reception": "satellite"},
