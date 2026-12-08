@@ -37,3 +37,7 @@ Only the synchronization button and TV controls are shown on the device page. Ba
 HD+ satellite export/import has been verified on a Xiaomi Fire TV television. Cable and terrestrial support is experimental and depends on compatible native export/import formats. Simultaneous multi-source import is not enabled; combined sorting is a local preview. Standalone ADB and Wake-on-LAN have automated tests but real-device compatibility is not yet fully verified. Version 1.0.1 was the first regular release under the new name.
 
 This is an unofficial community project, not affiliated with or endorsed by Amazon. Fire TV and Amazon are trademarks of their respective owners.
+
+## Current channel sensor
+
+The **Aktueller TV-Sender** sensor checks the active broadcast playback session every 15 seconds without sending remote keys. It uses explicit current-channel metadata when available, or recent tuner-reported selection matched to a verified channel list. It clears the value outside Live TV or when the station cannot be determined. Tuner selection does not prove decoded video playback. Device compatibility is experimental; use `firetv_channel_manager.inspect_playback` for diagnostics.

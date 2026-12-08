@@ -10,7 +10,7 @@ from homeassistant.helpers import entity_registry as er
 from .button import Manager
 
 DOMAIN = "firetv_channel_manager"
-PLATFORMS = [Platform.BUTTON, Platform.SWITCH, Platform.NUMBER]
+PLATFORMS = [Platform.BUTTON, Platform.SWITCH, Platform.NUMBER, Platform.SENSOR]
 
 def _register_tune_service(hass):
     if hass.services.has_service(DOMAIN, "tune_channel"):

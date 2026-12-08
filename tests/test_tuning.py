@@ -665,3 +665,49 @@ class PlaybackProbeTests(unittest.IsolatedAsyncioTestCase):
         async with manager.lock:
             with self.assertRaises(RuntimeError):
                 await inspect_playback(manager)
+
+
+class CurrentChannelTrackerTests(unittest.TestCase):
+    def sections(self, event="", clock="1796749200", session="abc", activity=None, power="Awake"):
+        return {"power": "mWakefulness=" + power,
+                "activity": activity if activity is not None else "mResumedActivity: ActivityRecord{ com.amazon.tv.livetv/.TvChannelsPlayerActivity }",
+                "tuner": "android.os.Binder@a: com.android.server.tv.TvInputManagerService$SessionState@abc\n"
+                         "inputId: com.vewd.core.tis/.SatelliteHbbTvInputService\n"
+                         "sessionId: " + session + "\ncallingPid: 123\nsessionToken: android.os.Binder@a\n"
+                         "mainSessionToken: android.os.Binder@a",
+                "media": clock + "\n123", "tune_events": event}
+
+    def test_recent_tuner_event_and_no_stale_cross_session(self):
+        from fcm_test.playback import PlaybackTracker
+        tracker = PlaybackTracker()
+        rows = [["", "2", "", "a", "ZDF HD", "", ""], ["", "3", "", "b", "RTL HD", "", ""]]
+        event = "1796749199.500 123 456 I StationTuner: Tune to ZDF HD"
+        result = tracker.update(self.sections(event), rows)
+        self.assertEqual(result["name"], "ZDF HD")
+        self.assertEqual(result["number"], 2)
+        self.assertEqual(result["source"], "tuner_reported_selection")
+        self.assertEqual(tracker.update(self.sections(event, clock="1796749260"), rows)["name"], "ZDF HD")
+        event2 = "1796749261.000 123 456 I StationTuner: Tune to RTL HD"
+        self.assertEqual(tracker.update(self.sections(event2, clock="1796749262"), rows)["name"], "RTL HD")
+        self.assertIsNone(tracker.update(self.sections(event2, clock="1796749320", session="new"), rows)["name"])
+        self.assertIsNone(tracker.update(self.sections(event, activity="mResumedActivity: other.app/.Main"), rows)["name"])
+        self.assertEqual(tracker.update(self.sections(event, power="Asleep"), rows)["status"], "off")
+
+    def test_unknown_stale_wrong_pid_or_ambiguous_channel(self):
+        from fcm_test.playback import PlaybackTracker
+        row = ["", "2", "", "a", "ZDF HD", "", ""]
+        for event, rows in (
+            ("1796749000.000 123 456 I StationTuner: Tune to ZDF HD", [row]),
+            ("1796749199.000 999 456 I StationTuner: Tune to ZDF HD", [row]),
+            ("1796749199.000 123 456 I StationTuner: Tune to ZDF HD", [row, row]),
+        ):
+            self.assertIsNone(PlaybackTracker().update(self.sections(event), rows)["name"])
+
+    def test_explicit_session_name_does_not_need_saved_csv(self):
+        from fcm_test.playback import PlaybackTracker
+        sections = self.sections()
+        sections["tuner"] = sections["tuner"].replace("mainSessionToken:",
+            "currentChannelName: ZDF HD\ncurrentChannelNumber: 2\nmainSessionToken:")
+        result = PlaybackTracker().update(sections)
+        self.assertEqual(result["name"], "ZDF HD")
+        self.assertEqual(result["source"], "active_session")
