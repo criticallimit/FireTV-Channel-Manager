@@ -141,3 +141,40 @@ class RemoteControlTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(RuntimeError):
                 await tune_number(manager, 13)
             tune.assert_awaited_once()
+
+
+class FastTuningTests(unittest.IsolatedAsyncioTestCase):
+    async def test_confirmation_without_fixed_delay(self):
+        from unittest.mock import AsyncMock, patch
+        from fcm_test.tuning import tune_verified
+        manager = types.SimpleNamespace(cancel=False, command=AsyncMock(side_effect=[
+            "SENT", "MARKER_OK\nTUNER|2|ZDF HD"
+        ]))
+        with patch("fcm_test.tuning.asyncio.sleep", new_callable=AsyncMock) as sleep:
+            result = await tune_verified(manager, 2, "ZDF HD", "zdf")
+            self.assertTrue(result["confirmed"])
+            self.assertEqual(manager.command.await_count, 2)
+            sleep.assert_not_awaited()
+        command = manager.command.await_args_list[0].args[0]
+        self.assertIn("dumpsys power", command)
+        self.assertIn("dumpsys activity", command)
+        self.assertIn("KEYCODE_2", command)
+
+    async def test_off_and_wrong_activity_stop_before_log_query(self):
+        from unittest.mock import AsyncMock
+        from fcm_test.tuning import tune_verified
+        for response in ("TV_OFF", "NOT_LIVE_TV", ""):
+            manager = types.SimpleNamespace(cancel=False, command=AsyncMock(return_value=response))
+            with self.assertRaises(RuntimeError):
+                await tune_verified(manager, 2, "ZDF HD", "zdf")
+            manager.command.assert_awaited_once()
+
+    def test_log_requires_fresh_marker(self):
+        from fcm_test.tuning import parse_fresh_tuner_log, fresh_tuner_command, fast_tune_command
+        marker = "FCM_" + "a"*32
+        self.assertIsNone(parse_fresh_tuner_log("TUNER|2|ZDF HD"))
+        self.assertEqual(parse_fresh_tuner_log("MARKER_OK\nTUNER|1|Das Erste HD\nTUNER|12|WDR HD"), (12, "WDR HD"))
+        command = fresh_tuner_command(marker)
+        self.assertIn(r"TUNER|\2|\1", command)
+        self.assertNotIn("awk", command)
+        self.assertIn("KEYCODE_1 && sleep 0.15 && input keyevent KEYCODE_2", fast_tune_command(12, marker))
