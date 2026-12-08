@@ -1,0 +1,16 @@
+tune_channel:
+  name: TV-Sender einstellen
+  description: Stellt einen persönlichen TV-Guide-Sender über die verifizierte HD+-Liste ein.
+  fields:
+    channel_id:
+      name: TV-Guide-Sender-ID
+      required: true
+      selector:
+        text:
+    entity_id:
+      name: Fire TV (optional bei einem Gerät)
+      selector:
+        entity:
+          filter:
+            - domain: media_player
+              integration: androidtv
