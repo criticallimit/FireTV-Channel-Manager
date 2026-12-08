@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - feature/verified-channel-tuning
+      - feature/multi-source-channel-management
   pull_request:
     paths:
       - 'custom_components/firetv_channel_manager/**'

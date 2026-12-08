@@ -264,3 +264,54 @@ FCM_END"""
             with self.assertRaises(RuntimeError):
                 await discover_sources(manager)
         manager.command.assert_awaited_once()
+
+
+class ChannelOverviewTests(unittest.IsolatedAsyncioTestCase):
+    # Synthetic XML based on observed labels; not a new device test.
+    def overview(self):
+        return """<hierarchy><node package="com.amazon.tv.livetv">
+        <node text="Live-TV-Quellen"/>
+        <node text="Meine Listen"/>
+        <node enabled="true" focusable="true"><node text="Lieblingssender"/><node text="19 Sender"/></node>
+        <node text="Broadcast-Sender"/>
+        <node enabled="true" focusable="true"><node text="HD+"/><node text="1.049 Sender"/></node>
+        <node enabled="true" focusable="true"><node text="Terrestrische Sender"/></node>
+        <node enabled="true" focusable="true"><node text="Kabelsender"/></node>
+        <node enabled="true" focusable="true"><node text="Prime Video"/><node text="136 Sender"/></node>
+        <node enabled="true" focusable="true"><node text="Unbekannter Anbieter"/><node text="17 Sender"/></node>
+        </node></hierarchy>"""
+
+    def settings(self):
+        return """<hierarchy><node package="com.amazon.tv.livetv">
+        <node focusable="true" enabled="true"><node text="Sender hinzufügen und verwalten"/><node text="1.535 Sender"/></node>
+        </node></hierarchy>"""
+
+    def test_total_and_arbitrary_groups_without_assuming_complete_inventory(self):
+        from fcm_test.inventory import manage_count, parse_channel_overview
+        result = parse_channel_overview(self.overview(), manage_count(self.settings()))
+        self.assertEqual(result["displayed_total"], 1535)
+        self.assertIn({"label": "HD+ 1.049 Sender", "displayed_count": 1049}, result["visible_entries"])
+        self.assertIn({"label": "Unbekannter Anbieter 17 Sender", "displayed_count": 17}, result["visible_entries"])
+        self.assertIn({"label": "Kabelsender", "displayed_count": None}, result["visible_entries"])
+        self.assertFalse(result["complete_inventory"])
+        self.assertEqual(result["scope"], "visible_overview_only")
+
+    def test_unknown_overview_rejected(self):
+        from fcm_test.inventory import parse_channel_overview
+        with self.assertRaises(RuntimeError):
+            parse_channel_overview('<hierarchy><node package="com.amazon.tv.livetv" text="Live-TV"/></hierarchy>')
+
+    async def test_navigation_stops_before_selecting_provider(self):
+        import asyncio
+        from unittest.mock import AsyncMock, patch
+        from fcm_test.inventory import inspect_channel_overview
+        manager = types.SimpleNamespace(lock=asyncio.Lock(), cancel=False,
+            power_state=AsyncMock(return_value="on"), dismiss_screensaver=AsyncMock(),
+            command=AsyncMock(), select=AsyncMock(),
+            xml=AsyncMock(side_effect=[self.settings(), self.overview()]))
+        with patch("fcm_test.inventory.asyncio.sleep", new_callable=AsyncMock):
+            result = await inspect_channel_overview(manager)
+        self.assertEqual(result["displayed_total"], 1535)
+        self.assertEqual([call.args[0] for call in manager.select.await_args_list],
+                         ["Live-TV", "Sender hinzufügen und verwalten"])
+        manager.command.assert_awaited_once_with("am start -a android.settings.SETTINGS")

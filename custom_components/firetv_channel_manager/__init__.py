@@ -4,6 +4,7 @@ from homeassistant.core import SupportsResponse
 from homeassistant.exceptions import HomeAssistantError
 from .tuning import tune_channel
 from .sources import discover_sources
+from .inventory import inspect_channel_overview
 from homeassistant.helpers import entity_registry as er
 from .button import Manager
 
@@ -29,6 +30,9 @@ def _register_tune_service(hass):
     async def handle_discover(call):
         return await discover_sources(get_manager(call))
 
+    async def handle_overview(call):
+        return await inspect_channel_overview(get_manager(call))
+
     hass.services.async_register(
         DOMAIN, "tune_channel", handle_tune,
         schema=vol.Schema({vol.Required("channel_id"): vol.All(str, vol.Length(min=1, max=512)),
@@ -37,6 +41,11 @@ def _register_tune_service(hass):
     )
     hass.services.async_register(
         DOMAIN, "discover_sources", handle_discover,
+        schema=vol.Schema({vol.Optional("entity_id"): str}),
+        supports_response=SupportsResponse.ONLY,
+    )
+    hass.services.async_register(
+        DOMAIN, "inspect_channel_overview", handle_overview,
         schema=vol.Schema({vol.Optional("entity_id"): str}),
         supports_response=SupportsResponse.ONLY,
     )
@@ -63,5 +72,6 @@ async def async_unload_entry(hass, entry):
         if not hass.data[DOMAIN]:
             hass.services.async_remove(DOMAIN, "tune_channel")
             hass.services.async_remove(DOMAIN, "discover_sources")
+            hass.services.async_remove(DOMAIN, "inspect_channel_overview")
         return True
     return False
