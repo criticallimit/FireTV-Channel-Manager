@@ -1128,7 +1128,7 @@ class ForegroundPriorityTests(unittest.IsolatedAsyncioTestCase):
     async def test_unknown_channel_does_not_repeat_full_log_scan_each_poll(self):
         import asyncio
         from unittest.mock import AsyncMock
-        from fcm_test.playback import PlaybackReader, STARTUP_COMMAND, CURRENT_COMMAND
+        from fcm_test.playback import PlaybackReader, STARTUP_COMMAND, incremental_command
         fixture = PlaybackReaderRecoveryTests()
         manager = types.SimpleNamespace(lock=asyncio.Lock(),
             command=AsyncMock(return_value=fixture.raw(fixture.sections())),
@@ -1137,7 +1137,7 @@ class ForegroundPriorityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await reader.read())["status"], "unknown_channel")
         self.assertEqual((await reader.read())["status"], "unknown_channel")
         self.assertEqual([call.args[0] for call in manager.command.await_args_list],
-                         [STARTUP_COMMAND, CURRENT_COMMAND])
+                         [STARTUP_COMMAND, incremental_command(1796749200)])
 
 
 class ResourceEfficiencyTests(unittest.IsolatedAsyncioTestCase):
@@ -1195,3 +1195,42 @@ class ResourceEfficiencyTests(unittest.IsolatedAsyncioTestCase):
         for command in (CURRENT_COMMAND, STARTUP_COMMAND):
             subprocess.run(["sh", "-n"], input=command, text=True, check=True)
             self.assertEqual(command.count('if [ "$L" = 1 ]'), 3)
+
+
+class IncrementalLogTests(unittest.IsolatedAsyncioTestCase):
+    async def test_real_diagnostic_sequence_and_no_global_line_limit(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from fcm_test.playback import PlaybackReader, STARTUP_COMMAND, incremental_command
+        fixture = PlaybackReaderRecoveryTests()
+        native = NativeTunerEventTests()
+        vox = native.native("1796759125.860", "VOX HD", 91).replace("service_id=11110", "service_id=61201")
+        cable = native.native("1796759220.807", "kabel eins HD", 92).replace("service_id=11110", "service_id=61302")
+        # Simulate the customer's actual event timestamps and the log window
+        # overflowing with irrelevant entries between polls.
+        samples = [
+            fixture.raw(fixture.sections(vox, clock="1796759128")),
+            fixture.raw(fixture.sections("", clock="1796759210")),
+            fixture.raw(fixture.sections(cable, clock="1796759231")),
+        ]
+        manager = types.SimpleNamespace(lock=asyncio.Lock(),
+            command=AsyncMock(side_effect=samples),
+            store=types.SimpleNamespace(async_load=AsyncMock(return_value={}), async_save=AsyncMock()))
+        reader = PlaybackReader(manager)
+        self.assertEqual((await reader.read())["name"], "VOX HD")
+        self.assertEqual((await reader.read())["name"], "VOX HD")
+        self.assertEqual((await reader.read())["name"], "kabel eins HD")
+        self.assertEqual(manager.command.await_args_list[0].args[0], STARTUP_COMMAND)
+        self.assertEqual(manager.command.await_args_list[1].args[0], incremental_command(1796759128))
+        command = manager.command.await_args_list[2].args[0]
+        self.assertIn("-t '1796759207.000'", command)
+        self.assertNotIn("-t 3000", command)
+        self.assertEqual(reader.metrics["incremental_samples"], 2)
+
+    def test_incremental_shell_syntax(self):
+        import subprocess
+        from fcm_test.playback import incremental_command, STARTUP_COMMAND
+        command = incremental_command(1796759231)
+        subprocess.run(["sh", "-n"], input=command, text=True, check=True)
+        self.assertIn("-t '1796759228.000'", command)
+        self.assertEqual(incremental_command(None), STARTUP_COMMAND)

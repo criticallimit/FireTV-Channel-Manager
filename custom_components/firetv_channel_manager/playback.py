@@ -51,6 +51,7 @@ async def inspect_playback(manager):
                 "device_properties": getattr(manager, "device_metadata_diagnostics", {}),
                 "last_playback_query_seconds": getattr(manager, "last_playback_query_seconds", None),
                 "last_tune_command_seconds": getattr(manager, "last_tune_command_seconds", None),
+                "live_sensor_report": getattr(manager, "playback_report", {}),
                 "performance": dict(getattr(manager, "playback_metrics", {}))}
 
 
@@ -75,6 +76,20 @@ STARTUP_COMMAND = CURRENT_COMMAND.replace(
     "logcat -d -t 3000 -v epoch",
     "logcat -d -v epoch"
 )
+
+def incremental_command(device_clock):
+    """Read by device time, not total message count. Overlap for races."""
+    if type(device_clock) is not int or device_clock < 1000000000:
+        return STARTUP_COMMAND
+    since = max(1000000000, device_clock - 3)
+    return CURRENT_COMMAND.replace("logcat -d -t 3000 -v epoch",
+                                   f"logcat -d -t '{since}.000' -v epoch")
+
+
+def sample_clock(sections):
+    lines = sections["media"].splitlines()
+    return int(lines[0]) if lines and lines[0].isdigit() else None
+
 LIVE = re.compile(r"com\.amazon\.tv\.livetv/\.TvChannelsPlayerActivity(?:Alias)?(?:[\s}]|$)")
 EVENT = re.compile(r"^\s*(\d{9,}(?:\.\d+)?)\s+(\d+)\s+\d+\s+[VDIWEF]\s+StationTuner\s*:\s*Tune to\s+(.+?)\s*$")
 INPUT_KIND = {"satellite": "satellite", "cable": "cable", "terrestrial": "terrestrial"}
@@ -359,10 +374,11 @@ class PlaybackReader:
         self.initial_sample = True
         self.recover_history = True
         self.last_full_history_at = None
+        self.last_sample_clock = None
         self.saved_loaded = False
         self.saved_record = None
         self.metrics = {"samples": 0, "full_history": 0, "skipped_busy": 0,
-                        "storage_writes": 0, "adb_seconds_total": 0.0}
+                        "storage_writes": 0, "adb_seconds_total": 0.0, "incremental_samples": 0}
         manager.playback_metrics = self.metrics
 
     async def read(self):
@@ -377,20 +393,39 @@ class PlaybackReader:
                 # Run full log recovery at startup or, while unresolved, at
                 # most once every five minutes. Ordinary samples still track
                 # recent tuner events every 15 seconds while watching.
-                full = (startup or self.recover_history) and (
-                    self.last_full_history_at is None or started - self.last_full_history_at >= 300)
+                # Periodic bounded reconciliation even for a known station.
+                # This also recovers if the firmware rejects time-based log reads.
+                full = (self.last_sample_clock is None or
+                        self.last_full_history_at is None or
+                        started - self.last_full_history_at >= 300)
+                command = STARTUP_COMMAND if full else incremental_command(self.last_sample_clock)
                 self.metrics["samples"] += 1
+                if not full:
+                    self.metrics["incremental_samples"] += 1
                 try:
-                    raw = await self.manager.command(STARTUP_COMMAND if full else CURRENT_COMMAND)
+                    raw = await self.manager.command(command)
                 finally:
                     duration = monotonic() - started
                     self.manager.last_playback_query_seconds = round(duration, 3)
                     self.metrics["adb_seconds_total"] = round(self.metrics["adb_seconds_total"] + duration, 3)
                 sections = parse_probe(raw)
                 session, session_status = current_session(sections)
-                if full and session is not None:
-                    self.last_full_history_at = started
-                    self.metrics["full_history"] += 1
+                clock = sample_clock(sections)
+                if session is not None and clock is not None:
+                    if full:
+                        self.last_full_history_at = started
+                        self.metrics["full_history"] += 1
+                    if self.last_sample_clock is not None and clock < self.last_sample_clock:
+                        # TV clock corrected backwards: reacquire on the next poll.
+                        self.last_sample_clock = None
+                        self.last_full_history_at = None
+                        self.tracker = PlaybackTracker()
+                        self.initial_sample = True
+                    else:
+                        self.last_sample_clock = clock
+                elif session_status in ("off", "not_live_tv", "not_broadcast"):
+                    self.last_sample_clock = None
+                    self.last_full_history_at = None
 
                 # The archive is only loaded/reparsed on a revision change.
                 # All updates of the archive are serialized by manager.lock.
