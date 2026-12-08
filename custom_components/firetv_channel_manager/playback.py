@@ -73,12 +73,18 @@ def native_channel_event(line, kind):
     delivery = re.search(r"\btype=(TYPE_DVB_[A-Z0-9]+)\s", body)
     if not delivery or NATIVE_TYPE.get(delivery[1]) != kind:
         return None
-    display = re.search(r"\bdisplay_name=(.*?)\s+display_number=(\d+)(?:,|\s|$)", body)
-    if not display or not display[1].strip() or int(display[2]) < 1:
+    # The display name and programme number are independent fields.
+    display = re.search(r"(?:^|\s)display_name=(.*?)(?=\s+display_number=|, quiet:|$)", body)
+    number = re.search(r"(?:^|\s)display_number=(\d+)(?:,|\s|$)", body)
+    name = display[1].strip() if display else None
+    if name and name.lower() in ("null", "unknown", "none"):
+        name = None
+    slot = int(number[1]) if number and int(number[1]) > 0 else None
+    if slot is None:
         return None
     if "service_type=SERVICE_TYPE_AUDIO_VIDEO" not in body:
         return None
-    result = {"name": display[1].strip(), "number": int(display[2]),
+    result = {"name": name or None, "number": slot,
               "source": "tuner_reported_selection"}
     # Optional native identity fields, not needed to map the display number.
     for field in ("service_id", "original_network_id", "transport_stream_id"):
@@ -119,7 +125,7 @@ def current_session(sections):
     nums = re.findall(r"(?m)^\s*currentChannelNumber:\s*(\d+)\s*$", block)
     return {"id": ids[0], "pid": pids[0], "kind": kind,
             "name": names[0] if len(names) == 1 and names[0] not in ("null", "unknown") else None,
-            "number": int(nums[0]) if len(nums) == 1 else None}, "live_tv"
+            "number": int(nums[0]) if len(nums) == 1 and int(nums[0]) > 0 else None}, "live_tv"
 
 
 class PlaybackTracker:
@@ -152,7 +158,7 @@ class PlaybackTracker:
         if new_session:
             self.reset()
             self.session = identity
-        if session["name"]:
+        if session["name"] or (session["number"] is not None and session["number"] > 0):
             self.last = {"name": session["name"], "number": session["number"],
                          "source": "active_session"}
         else:
@@ -197,6 +203,35 @@ class PlaybackTracker:
             if self.last and self.last.get("source") == "active_session":
                 self.last = None
         result = dict(self.last or {"name": None})
-        result.update(status="live_tv" if result.get("name") else "unknown_channel",
+        result.update(status="live_tv" if (result.get("name") or result.get("number") is not None) else "unknown_channel",
                       reception=session["kind"])
         return result
+
+
+class PlaybackReader:
+    """Single read and tracker shared by both HA sensors."""
+    def __init__(self, manager):
+        self.manager = manager
+        self.tracker = PlaybackTracker()
+        self.initial_sample = True
+
+    async def read(self):
+        from .tuning import verified_rows
+        if self.manager.lock.locked():
+            self.tracker.reset()
+            return {"name": None, "number": None, "status": "busy"}
+        async with self.manager.lock:
+            try:
+                startup = self.initial_sample
+                sections = parse_probe(await self.manager.command(
+                    STARTUP_COMMAND if startup else CURRENT_COMMAND))
+                try:
+                    rows = verified_rows(await self.manager.store.async_load() or {})
+                except HomeAssistantError:
+                    rows = ()
+                report = self.tracker.update(sections, rows, startup=startup)
+                self.initial_sample = False
+                return report
+            except (HomeAssistantError, OSError, ValueError):
+                self.tracker.reset()
+                raise

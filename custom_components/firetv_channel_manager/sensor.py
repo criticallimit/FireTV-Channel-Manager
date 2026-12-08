@@ -1,61 +1,68 @@
-"""Current broadcast channel sensor; read-only and no key dispatch."""
+"""Two current broadcast sensors sharing one read-only polling coordinator."""
+import logging
 from datetime import timedelta
+
 from homeassistant.components.sensor import SensorEntity
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity import DeviceInfo
-from .playback import CURRENT_COMMAND, STARTUP_COMMAND, parse_probe, PlaybackTracker
-from .tuning import verified_rows
+from homeassistant.helpers.update_coordinator import CoordinatorEntity, DataUpdateCoordinator, UpdateFailed
+
+from .playback import PlaybackReader
 
 DOMAIN = "firetv_channel_manager"
 SCAN_INTERVAL = timedelta(seconds=15)
+_LOGGER = logging.getLogger(__name__)
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
-    async_add_entities([CurrentChannel(entry, hass.data[DOMAIN][entry.entry_id])], True)
+    manager = hass.data[DOMAIN][entry.entry_id]
+    coordinator = PlaybackCoordinator(hass, entry, manager)
+    # A powered-off/unreachable TV must not prevent integration setup.
+    await coordinator.async_refresh()
+    async_add_entities([
+        CurrentBroadcast(coordinator, entry, "current_channel", "Aktueller TV-Sender", "name", "mdi:television"),
+        CurrentBroadcast(coordinator, entry, "current_programme", "Aktueller Programmplatz", "number", "mdi:numeric"),
+    ])
 
 
-class CurrentChannel(SensorEntity):
+class PlaybackCoordinator(DataUpdateCoordinator):
+    def __init__(self, hass, entry, manager):
+        super().__init__(hass, _LOGGER, config_entry=entry,
+                         name=f"{DOMAIN}_{entry.entry_id}_playback",
+                         update_interval=SCAN_INTERVAL)
+        self.reader = PlaybackReader(manager)
+
+    async def _async_update_data(self):
+        try:
+            return await self.reader.read()
+        except (HomeAssistantError, OSError, ValueError) as exc:
+            raise UpdateFailed(str(exc)) from exc
+
+
+class CurrentBroadcast(CoordinatorEntity, SensorEntity):
     _attr_has_entity_name = True
-    _attr_name = "Aktueller TV-Sender"
-    _attr_icon = "mdi:television"
-    _attr_native_value = None
-    _attr_available = False
 
-    def __init__(self, entry, manager):
-        self.manager = manager
-        self.tracker = PlaybackTracker()
-        self._initial_sample = True
-        self._attr_unique_id = f"{entry.entry_id}_current_channel"
+    def __init__(self, coordinator, entry, suffix, name, field, icon):
+        super().__init__(coordinator)
+        self.field = field
+        self._attr_name = name
+        self._attr_icon = icon
+        self._attr_unique_id = f"{entry.entry_id}_{suffix}"
         self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)},
                                             name="Smart TV Manager for Amazon Fire TV",
                                             manufacturer="Fire TV", model="Fire TV Smart TV")
-        self._attr_extra_state_attributes = {}
 
-    async def async_update(self):
-        # Never contend with native import/export or remote controls.
-        if self.manager.lock.locked():
-            self.tracker.reset()
-            self._attr_native_value = None
-            self._attr_available = False
-            self._attr_extra_state_attributes = {"status": "busy"}
-            return
-        async with self.manager.lock:
-            try:
-                startup = self._initial_sample
-                command = STARTUP_COMMAND if startup else CURRENT_COMMAND
-                sections = parse_probe(await self.manager.command(command))
-                try:
-                    rows = verified_rows(await self.manager.store.async_load() or {})
-                except HomeAssistantError:
-                    rows = ()
-                report = self.tracker.update(sections, rows, startup=startup)
-                self._initial_sample = False
-            except (HomeAssistantError, OSError, ValueError):
-                self.tracker.reset()
-                self._attr_native_value = None
-                self._attr_available = False
-                self._attr_extra_state_attributes = {"status": "unavailable"}
-                return
-            self._attr_available = True
-            self._attr_native_value = report.pop("name")
-            self._attr_extra_state_attributes = report
+    @property
+    def available(self):
+        return super().available and self.coordinator.data is not None and self.coordinator.data.get("status") != "busy"
+
+    @property
+    def native_value(self):
+        return (self.coordinator.data or {}).get(self.field) if self.available else None
+
+    @property
+    def extra_state_attributes(self):
+        if not self.available:
+            return {"status": "busy" if (self.coordinator.data or {}).get("status") == "busy" and self.coordinator.last_update_success else "unavailable"}
+        # Preserve the existing name sensor's number/source attributes for TV Guide.
+        return {key: value for key, value in self.coordinator.data.items() if key != self.field}

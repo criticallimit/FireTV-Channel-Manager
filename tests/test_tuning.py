@@ -784,3 +784,47 @@ class StartupPlaybackTests(NativeTunerEventTests):
         tracker = PlaybackTracker()
         self.assertEqual(tracker.update(self.sections(self.native(), clock="1796760000"), startup=True)["name"], "ZDF HD")
         self.assertIsNone(tracker.update(self.sections(self.native(), clock="1796760015", session="other"), startup=True)["name"])
+
+
+class IndependentProgrammeNumberTests(NativeTunerEventTests):
+    def test_native_number_with_empty_missing_or_null_name(self):
+        from fcm_test.playback import PlaybackTracker
+        for line in (self.native(name=""), self.native(name="null"),
+                     self.native().replace("display_name=ZDF HD ", "")):
+            report = PlaybackTracker().update(self.sections(line))
+            self.assertIsNone(report["name"])
+            self.assertEqual(report["number"], 2)
+            self.assertEqual(report["status"], "live_tv")
+
+    def test_current_session_number_without_name(self):
+        from fcm_test.playback import PlaybackTracker
+        sections = self.sections()
+        sections["tuner"] = sections["tuner"].replace(
+            "mainSessionToken:", "currentChannelNumber: 8\nmainSessionToken:")
+        report = PlaybackTracker().update(sections)
+        self.assertIsNone(report["name"])
+        self.assertEqual(report["number"], 8)
+        self.assertEqual(report["source"], "active_session")
+
+    def test_number_cleared_on_exit(self):
+        from fcm_test.playback import PlaybackTracker
+        tracker = PlaybackTracker()
+        self.assertEqual(tracker.update(self.sections(self.native(name="")))["number"], 2)
+        self.assertIsNone(tracker.update(self.sections("", power="Asleep")).get("number"))
+
+    def test_number_only_startup_history(self):
+        from fcm_test.playback import PlaybackTracker
+        report = PlaybackTracker().update(self.sections(self.native(name=""), clock="1796760000"), startup=True)
+        self.assertEqual(report["number"], 2)
+        self.assertIsNone(report["name"])
+
+    def test_two_sensors_use_one_coordinator(self):
+        import ast
+        root = Path(__file__).resolve().parents[1] / "custom_components/firetv_channel_manager"
+        source = (root / "sensor.py").read_text()
+        ast.parse(source)
+        self.assertEqual(source.count("coordinator = PlaybackCoordinator("), 1)
+        self.assertEqual(source.count("CurrentBroadcast(coordinator, entry,"), 2)
+        self.assertIn('"current_channel"', source)
+        self.assertIn('"current_programme"', source)
+        self.assertNotIn("async def async_update(", source)
