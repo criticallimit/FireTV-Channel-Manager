@@ -67,3 +67,11 @@ multi-group plans when a new capture starts. No new entities are introduced.
 External reference: https://hdtvpolska.com/forum/topic/85193-problem-z-eksportemimportem-kana%C5%82%C3%B3w-trybem-hotelowymserwisowym-w-tv-48z90be6-panasonic-fire-tv/
 Panasonic Fire TV DVB-C user report (14 November 2025) uses a different
 Cable_Channel_List_Sorting_01.txt export; no Xiaomi DVB-C layout is inferred.
+
+## Beta 1
+
+Installable prerelease v0.2.0-beta.1 is built from the feature branch only, with
+all existing release checks and the expanded broadcast unit test suite.
+Stable main and its release workflow remain unchanged. The beta is for
+actual device validation of discovery and the existing HD+ path; non-HD+
+imports are still disabled. Roll back to 0.1.25 if device navigation differs.
