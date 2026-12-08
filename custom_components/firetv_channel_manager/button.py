@@ -12,6 +12,7 @@ from .guide_sync import prepare, stage, export_paths, read_verified, compare_exp
 from .controls import REMOTE_KEYS, press_remote_key
 from .operations import run_operation
 from .transport import DirectADB
+from .usb import cleanup_after_verified_sync
 from .broadcast_plan import save_broadcast_preview, plan_broadcast_restore
 from .broadcast_experimental import run_experimental
 from .inventory import (read_broadcast_overview, require_verified_sync_groups,
@@ -530,7 +531,12 @@ class Manager:
         data.pop("broadcast_experimental_active", None)
         data.pop("broadcast_tuning", None)
         await self.store.async_save(data)
-        self.notify(f"4/4 – {'Original wiederhergestellt' if original else 'TV Guide synchronisiert'}. {report['actual_count']} Sender; keine abweichenden Programmplätze.")
+        try:
+            removed = await cleanup_after_verified_sync(self, fresh_path, current, data)
+            cleanup = f" USB: {removed} alte eigene Dateien entfernt."
+        except Exception as exc:
+            cleanup = f" USB-Bereinigung nicht vollständig: {exc}"
+        self.notify(f"4/4 – {'Original wiederhergestellt' if original else 'TV Guide synchronisiert'}. {report['actual_count']} Sender; keine abweichenden Programmplätze." + cleanup)
 
 
 async def async_setup_entry(hass, entry, async_add_entities):

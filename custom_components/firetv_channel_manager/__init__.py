@@ -8,6 +8,7 @@ from .operations import run_operation
 from .playback import inspect_playback
 from homeassistant.helpers import entity_registry as er
 from .button import Manager
+from .usb import usb_action
 
 DOMAIN = "firetv_channel_manager"
 PLATFORMS = [Platform.BUTTON, Platform.SWITCH, Platform.NUMBER, Platform.SENSOR]
@@ -45,6 +46,24 @@ def _register_tune_service(hass):
 
     async def handle_diagnose(call):
         await run_operation(get_manager(call), "diagnose_csv")
+
+    async def handle_usb_list(call):
+        return await usb_action(get_manager(call), "list")
+
+    async def handle_usb_delete(call):
+        return await usb_action(get_manager(call), "delete", path=call.data["path"], confirm=call.data.get("confirm", False))
+
+    async def handle_usb_cleanup(call):
+        return await usb_action(get_manager(call), "cleanup", confirm=call.data.get("confirm", False))
+
+    usb_target = {vol.Optional("entity_id"): str, vol.Optional("host"): str}
+    for service, handler, fields in (
+        ("usb_list", handle_usb_list, {}),
+        ("usb_delete", handle_usb_delete, {vol.Required("path"): str, vol.Optional("confirm", default=False): bool}),
+        ("usb_cleanup", handle_usb_cleanup, {vol.Optional("confirm", default=False): bool}),
+    ):
+        hass.services.async_register(DOMAIN, service, handler,
+            schema=vol.Schema({**usb_target, **fields}), supports_response=SupportsResponse.OPTIONAL)
 
     for service, handler in (
         ("cancel_sync", handle_cancel),
@@ -107,7 +126,7 @@ async def async_unload_entry(hass, entry):
             hass.services.async_remove(DOMAIN, "tune_channel")
             hass.services.async_remove(DOMAIN, "inspect_channel_overview")
             hass.services.async_remove(DOMAIN, "inspect_playback")
-            for service in ("cancel_sync", "restore_original", "diagnose"):
+            for service in ("cancel_sync", "restore_original", "diagnose", "usb_list", "usb_delete", "usb_cleanup"):
                 hass.services.async_remove(DOMAIN, service)
         return True
     return False

@@ -95,3 +95,45 @@ inspect_playback:
       name: Bisherige ADB-Entität (nur bei älterer Einrichtung)
       selector:
         text:
+
+usb_list:
+  name: USB – Dateien anzeigen
+  description: Zeigt Einträge des eindeutigen virtuellen USB-Datenträgers und ihren Schutzstatus. Keine Datei wird verändert.
+  fields:
+    host:
+      name: Fire-TV-IP (optional bei einem Gerät)
+      selector:
+        text:
+
+usb_delete:
+  name: USB – Einzelne Senderlistendatei löschen
+  description: Löscht nur eine ungeschützte HD+-Senderlistendatei aus der aktuellen USB-Liste. Ohne Bestätigung nur Vorschau.
+  fields:
+    path:
+      name: Vollständiger Dateipfad aus USB – Dateien anzeigen
+      required: true
+      selector:
+        text:
+    confirm:
+      name: Löschen bestätigen
+      default: false
+      selector:
+        boolean:
+    host:
+      name: Fire-TV-IP (optional bei einem Gerät)
+      selector:
+        text:
+
+usb_cleanup:
+  name: USB – Alte Senderlisten bereinigen
+  description: Zeigt zunächst löschbare HD+-CSV- und zugehörige .part-Dateien. Mit Bestätigung werden diese entfernt. Fremde Dateien und aktuelle Sicherungen bleiben erhalten.
+  fields:
+    confirm:
+      name: Löschen bestätigen
+      default: false
+      selector:
+        boolean:
+    host:
+      name: Fire-TV-IP (optional bei einem Gerät)
+      selector:
+        text:
