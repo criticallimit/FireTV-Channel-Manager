@@ -3,7 +3,7 @@ import math
 from homeassistant.components.number import NumberEntity, NumberMode
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity import DeviceInfo
-from .tuning import tune_number, verified_rows
+from .tuning import tune_number, channel_snapshot, require_rows
 
 DOMAIN = "firetv_channel_manager"
 
@@ -35,7 +35,7 @@ class ProgrammeNumber(NumberEntity):
     async def refresh(self, write=True):
         """Read HA storage only. Refresh must never tune the television."""
         try:
-            rows = verified_rows(await self.manager.store.async_load() or {})
+            rows = require_rows(await channel_snapshot(self.manager))
             slots = {int(row[1]) for row in rows if 1 <= int(row[1]) <= 99999}
         except HomeAssistantError:
             slots = set()

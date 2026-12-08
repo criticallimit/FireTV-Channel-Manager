@@ -67,6 +67,9 @@ class TelevisionSwitch(SwitchEntity):
                 self._attr_available = self.manager.transport is not None or state in ("on", "off")
                 self._attr_is_on = state == "on" if state in ("on", "off") else None
                 self.async_write_ha_state()
+        refresh = getattr(self.manager, "request_playback_refresh", None)
+        if refresh is not None:
+            refresh()
 
     async def async_turn_on(self, **kwargs):
         await self._change("on")

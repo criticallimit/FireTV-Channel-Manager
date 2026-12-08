@@ -21,3 +21,6 @@ async def press_remote_key(manager, kind):
         result = await manager.command(f"input keyevent {REMOTE_KEYS[kind][0]} && echo SENT")
         if "SENT" not in result.splitlines():
             raise HomeAssistantError("Fernbedienungsbefehl konnte nicht gesendet werden.")
+        refresh = getattr(manager, "request_playback_refresh", None)
+        if refresh is not None and kind in ("channel_up", "channel_down", "live_tv"):
+            refresh()

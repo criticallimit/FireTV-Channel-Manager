@@ -897,7 +897,7 @@ class CurrentProgrammeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(services.async_call.await_count, 1)
         boundary = datetime.fromisoformat("2026-12-08T19:00:00+01:00")
         self.assertEqual((await reader.read(report, now=boundary))["title"], "Das perfekte Dinner")
-        self.assertEqual(services.async_call.await_count, 2)
+        self.assertEqual(services.async_call.await_count, 1)
         self.assertIsNone(await reader.read({"status":"off"}, now=boundary))
         self.assertIsNone(await reader.read({**report, "name":"ZDF HD"}, now=boundary))
         services.has_service.return_value = False
@@ -1138,3 +1138,60 @@ class ForegroundPriorityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await reader.read())["status"], "unknown_channel")
         self.assertEqual([call.args[0] for call in manager.command.await_args_list],
                          [STARTUP_COMMAND, CURRENT_COMMAND])
+
+
+class ResourceEfficiencyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_revision_cache_loads_and_validates_once_until_write(self):
+        from unittest.mock import AsyncMock, patch
+        from fcm_test.storage_cache import RevisionStore
+        from fcm_test.tuning import channel_snapshot, verified_rows
+        data = TuningTests().data()
+        underlying = types.SimpleNamespace(async_load=AsyncMock(return_value=data),
+                                           async_save=AsyncMock())
+        manager = types.SimpleNamespace(store=RevisionStore(underlying))
+        with patch("fcm_test.tuning.verified_rows", wraps=verified_rows) as validate:
+            first = await channel_snapshot(manager)
+            for _ in range(240):
+                self.assertIs(await channel_snapshot(manager), first)
+            self.assertEqual(validate.call_count, 1)
+            underlying.async_load.assert_awaited_once()
+            underlying.async_load.return_value = {}
+            await manager.store.async_save({})
+            second = await channel_snapshot(manager)
+            self.assertIsNotNone(second["error"])
+            self.assertEqual(validate.call_count, 2)
+            self.assertEqual(underlying.async_load.await_count, 2)
+
+    async def test_playback_cache_does_not_rewrite_channel_archive(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from fcm_test.playback import PlaybackReader, PLAYBACK_CACHE
+        from fcm_test.storage_cache import RevisionStore
+        fixture = PlaybackReaderRecoveryTests()
+        native = NativeTunerEventTests().native()
+        archive = types.SimpleNamespace(async_load=AsyncMock(return_value=TuningTests().data()),
+                                        async_save=AsyncMock())
+        small = types.SimpleNamespace(async_load=AsyncMock(return_value=None), async_save=AsyncMock())
+        manager = types.SimpleNamespace(lock=asyncio.Lock(), store=RevisionStore(archive),
+            playback_store=small, command=AsyncMock(return_value=fixture.raw(fixture.sections(native))))
+        reader = PlaybackReader(manager)
+        self.assertEqual((await reader.read())["name"], "ZDF HD")
+        for _ in range(10):
+            self.assertEqual((await reader.read())["name"], "ZDF HD")
+        archive.async_load.assert_awaited_once()
+        archive.async_save.assert_not_awaited()
+        small.async_save.assert_awaited_once()
+        self.assertIn(PLAYBACK_CACHE, small.async_save.await_args.args[0])
+        self.assertEqual(reader.metrics["samples"], 11)
+        self.assertEqual(reader.metrics["storage_writes"], 1)
+
+    def test_idle_sampling_and_shell_syntax(self):
+        import subprocess
+        from fcm_test.playback import poll_seconds, CURRENT_COMMAND, STARTUP_COMMAND
+        self.assertEqual(poll_seconds({"status": "live_tv"}), 15)
+        self.assertEqual(poll_seconds({"status": "not_live_tv"}), 30)
+        self.assertEqual(poll_seconds({"status": "off"}), 60)
+        self.assertEqual(poll_seconds({"status": "unavailable"}), 60)
+        for command in (CURRENT_COMMAND, STARTUP_COMMAND):
+            subprocess.run(["sh", "-n"], input=command, text=True, check=True)
+            self.assertEqual(command.count('if [ "$L" = 1 ]'), 3)

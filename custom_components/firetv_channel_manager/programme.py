@@ -12,7 +12,7 @@ def normalize(value):
     return " ".join(unicodedata.normalize("NFKC", str(value or "")).casefold().split())
 
 
-def select_programme(payload, name, now):
+def programme_window(payload, name):
     channels = [ch for ch in payload.get("channels", []) if isinstance(ch, dict)]
     key = normalize(name)
     if not key:
@@ -49,13 +49,24 @@ def select_programme(payload, name, now):
                 end = datetime.fromisoformat(item["end"])
                 title = item["title"]
                 if (start.tzinfo is not None and end.tzinfo is not None and
-                        start <= now < end and isinstance(title, str) and title.strip()):
+                        start < end and isinstance(title, str) and title.strip()):
                     key = (title.strip(), start.astimezone(timezone.utc), end.astimezone(timezone.utc))
                     matches.setdefault(key, {"title": title.strip(), "programme_start": start.isoformat(),
                                              "programme_end": end.isoformat(), "guide_channel_id": aliases[0].get("id")})
             except (KeyError, TypeError, ValueError):
                 continue
-    return next(iter(matches.values())) if len(matches) == 1 else None
+    return list(matches.values())
+
+
+def programme_at(window, now):
+    matches = [item for item in (window or []) if
+               datetime.fromisoformat(item["programme_start"]) <= now <
+               datetime.fromisoformat(item["programme_end"])]
+    return matches[0] if len(matches) == 1 else None
+
+
+def select_programme(payload, name, now):
+    return programme_at(programme_window(payload, name), now)
 
 
 
@@ -64,10 +75,12 @@ class CurrentProgrammeReader:
         self.hass = hass
         self.key = None
         self.checked = None
+        self.window = None
         self.result = None
+        self.requests = 0
 
     def clear(self):
-        self.key = self.checked = self.result = None
+        self.key = self.checked = self.result = self.window = None
 
     async def read(self, report, *, now=None):
         now = now or datetime.now(timezone.utc)
@@ -78,18 +91,22 @@ class CurrentProgrammeReader:
             return None
         key = (name, report.get("reception"))
         tick = monotonic()
-        if self.key == key and self.checked is not None and tick - self.checked < 60:
-            if self.result is None:
+        if self.key == key and self.checked is not None:
+            cached = programme_at(self.window, now)
+            if cached is not None and tick - self.checked < 300:
+                self.result = cached
+                return cached
+            if cached is None and tick - self.checked < 60 and self.result is None:
                 return None
-            if now < datetime.fromisoformat(self.result["programme_end"]):
-                return self.result
-        self.key, self.checked, self.result = key, tick, None
+        self.key, self.checked, self.result, self.window = key, tick, None, None
+        self.requests += 1
         try:
             async with asyncio.timeout(8):
                 payload = await self.hass.services.async_call(
                     "tv_guide", "get_guide", {"at": now.isoformat()},
                     blocking=True, return_response=True)
-            self.result = select_programme(payload or {}, name, now)
+            self.window = programme_window(payload or {}, name)
+            self.result = programme_at(self.window, now)
         except (HomeAssistantError, TimeoutError, ValueError, RuntimeError, TypeError):
             return None
         return self.result

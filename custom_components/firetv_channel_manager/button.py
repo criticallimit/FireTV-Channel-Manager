@@ -12,6 +12,7 @@ from .guide_sync import prepare, stage, export_paths, read_verified, compare_exp
 from .controls import REMOTE_KEYS, press_remote_key
 from .operations import run_operation
 from .transport import DirectADB
+from .storage_cache import RevisionStore
 from .broadcast_plan import save_broadcast_preview, plan_broadcast_restore
 from .broadcast_experimental import run_experimental
 from .inventory import (read_broadcast_overview, require_verified_sync_groups,
@@ -55,7 +56,9 @@ class Manager:
         self.entity = entry.data.get("entity_id")
         self.host = entry.data.get("host")
         self.transport = DirectADB(hass, self.host, entry.data.get("mac")) if self.host else None
-        self.store = Store(hass, 1, DOMAIN + "." + entry.entry_id)
+        key = DOMAIN + "." + entry.entry_id
+        self.store = RevisionStore(Store(hass, 1, key))
+        self.playback_store = Store(hass, 1, key + ".playback")
         self.lock = asyncio.Lock()
         self.notification_id = DOMAIN + "_" + entry.entry_id
         self.cancel = False
