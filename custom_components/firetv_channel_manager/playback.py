@@ -257,8 +257,42 @@ def verified_list_kind(data):
     return None
 
 
+PLAYBACK_CACHE = "last_observed_playback"
+
+
+def restore_session(tracker, sections, record):
+    """Infer last known station only for the identical, still-active session."""
+    session, _ = current_session(sections)
+    if not session or not isinstance(record, dict):
+        return False
+    identity = (session["id"], session["pid"], session["kind"])
+    stamp = record.get("event")
+    raw = record.get("selection")
+    if (record.get("session") != list(identity) or type(stamp) not in (int, float)
+            or not isinstance(raw, dict) or raw.get("source") != "tuner_reported_selection"
+            or not (raw.get("name") or raw.get("number") is not None)):
+        return False
+    clock = sections["media"].splitlines()
+    if not clock or not clock[0].isdigit() or stamp > int(clock[0]) + 1:
+        return False
+    tracker.session = identity
+    tracker.last_event = stamp
+    tracker.last = {**raw, "evidence": "restored_same_session"}
+    return True
+
+
+def playback_record(tracker):
+    if (tracker.session is None or tracker.last_event is None or not tracker.last
+            or tracker.last.get("source") != "tuner_reported_selection"):
+        return None
+    if tracker.last.get("evidence") in ("restored_same_session", "retained_tuner_event"):
+        return None
+    return {"session": list(tracker.session), "event": tracker.last_event,
+            "selection": dict(tracker.last)}
+
+
 class PlaybackReader:
-    """Single read and tracker shared by both HA sensors."""
+    """One TV sample for every HA sensor and the programme input."""
     def __init__(self, manager):
         self.manager = manager
         self.tracker = PlaybackTracker()
@@ -274,14 +308,25 @@ class PlaybackReader:
                 startup = self.initial_sample
                 sections = parse_probe(await self.manager.command(
                     STARTUP_COMMAND if startup else CURRENT_COMMAND))
-                data = {}
+                data = await self.manager.store.async_load() or {}
                 try:
-                    data = await self.manager.store.async_load() or {}
                     rows = verified_rows(data)
                 except HomeAssistantError:
                     rows = ()
+                if startup:
+                    restore_session(self.tracker, sections, data.get(PLAYBACK_CACHE))
                 report = self.tracker.update(sections, rows, startup=startup)
                 self.initial_sample = False
+                saved = playback_record(self.tracker)
+                if saved is not None and data.get(PLAYBACK_CACHE) != saved:
+                    await self.manager.store.async_save({**data, PLAYBACK_CACHE: saved})
+                elif (saved is None and PLAYBACK_CACHE in data and
+                      (report.get("status") != "live_tv" or
+                       (self.tracker.session is not None and
+                        (data.get(PLAYBACK_CACHE) or {}).get("session") != list(self.tracker.session)))):
+                    updated = dict(data)
+                    updated.pop(PLAYBACK_CACHE, None)
+                    await self.manager.store.async_save(updated)
                 return mapped_programme(report, rows, list_kind=verified_list_kind(data))
             except (HomeAssistantError, OSError, ValueError):
                 self.tracker.reset()

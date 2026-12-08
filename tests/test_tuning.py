@@ -491,7 +491,7 @@ class BroadcastOverviewTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ProgrammeNumberTests(unittest.IsolatedAsyncioTestCase):
-    async def test_numeric_box_defaults_to_one_and_uses_verified_slots(self):
+    async def test_numeric_box_reflects_observed_position_and_uses_verified_slots(self):
         import asyncio
         from unittest.mock import AsyncMock, patch
         # Minimal HA entity stubs for the custom platform lifecycle.
@@ -525,7 +525,7 @@ class ProgrammeNumberTests(unittest.IsolatedAsyncioTestCase):
                 command=AsyncMock(return_value="SENT"))
             entity = ProgrammeNumber(types.SimpleNamespace(entry_id="test"), manager)
             await entity.refresh(write=False)
-            self.assertEqual(entity._attr_native_value, 1)
+            self.assertIsNone(entity._attr_native_value)
             self.assertEqual(entity._attr_mode, "box")
             self.assertEqual(entity._attr_native_step, 1)
             self.assertEqual(entity._attr_native_min_value, 1)
@@ -534,9 +534,17 @@ class ProgrammeNumberTests(unittest.IsolatedAsyncioTestCase):
             manager.command.assert_not_awaited()
             await entity.async_added_to_hass()
             self.assertEqual(manager.programme_refresh, entity.refresh)
+            entity.apply_playback({"status": "live_tv", "number": 1049})
+            self.assertEqual(entity._attr_native_value, 1049)
+            manager.command.assert_not_awaited()
             await entity.async_set_native_value(6.0)
+            self.assertEqual(entity._attr_native_value, 1049)
+            manager.command.assert_awaited_once()
+            entity.apply_playback({"status": "live_tv", "number": 6})
             self.assertEqual(entity._attr_native_value, 6)
             manager.command.assert_awaited_once()
+            entity.apply_playback({"status": "off"})
+            self.assertIsNone(entity._attr_native_value)
             for invalid in (7, 6.5, 0, float("nan"), True):
                 with self.assertRaises(RuntimeError):
                     await entity.async_set_native_value(invalid)
@@ -548,6 +556,7 @@ class ProgrammeNumberTests(unittest.IsolatedAsyncioTestCase):
             manager.command.assert_awaited_once()
             await entity.async_will_remove_from_hass()
             self.assertIsNone(manager.programme_refresh)
+            self.assertIsNone(manager.programme_observed)
 
 
 class DirectTransportTests(unittest.IsolatedAsyncioTestCase):
@@ -900,3 +909,31 @@ class CurrentProgrammeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(select_programme(payload, "VOX HD", datetime.fromisoformat("2026-12-08T17:00:00+01:00")))
         payload["channels"].append(dict(payload["channels"][0], id="other:vox"))
         self.assertIsNone(select_programme(payload, "VOX HD", now))
+
+
+class RestoredPlaybackTests(NativeTunerEventTests):
+    def test_same_session_can_restore_without_log_and_new_event_wins(self):
+        from fcm_test.playback import PlaybackTracker, restore_session, playback_record
+        old = PlaybackTracker()
+        old.update(self.sections(self.native()))
+        saved = playback_record(old)
+        new = PlaybackTracker()
+        sections = self.sections("", clock="1796760000")
+        self.assertTrue(restore_session(new, sections, saved))
+        report = new.update(sections, startup=True)
+        self.assertEqual(report["name"], "ZDF HD")
+        self.assertEqual(report["evidence"], "restored_same_session")
+        fresh = self.native("1796760001.555", "VOX HD", 91)
+        report = new.update(self.sections(fresh, clock="1796760002"))
+        self.assertEqual(report["name"], "VOX HD")
+        self.assertNotIn("evidence", report)
+        self.assertEqual(playback_record(new)["selection"]["number"], 91)
+
+    def test_different_session_or_off_does_not_restore(self):
+        from fcm_test.playback import PlaybackTracker, restore_session, playback_record
+        old = PlaybackTracker()
+        old.update(self.sections(self.native()))
+        saved = playback_record(old)
+        for sections in (self.sections("", session="different"), self.sections("", power="Asleep"),
+                         self.sections("", activity="mResumedActivity: other.app/.Main")):
+            self.assertFalse(restore_session(PlaybackTracker(), sections, saved))

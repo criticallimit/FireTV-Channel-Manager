@@ -1,4 +1,4 @@
-"""Two current broadcast sensors sharing one read-only polling coordinator."""
+"""Current broadcast sensors sharing one read-only polling coordinator."""
 import logging
 from datetime import timedelta
 
@@ -32,17 +32,26 @@ class PlaybackCoordinator(DataUpdateCoordinator):
         super().__init__(hass, _LOGGER, config_entry=entry,
                          name=f"{DOMAIN}_{entry.entry_id}_playback",
                          update_interval=SCAN_INTERVAL)
+        self.manager = manager
         self.reader = PlaybackReader(manager)
         self.programme_reader = CurrentProgrammeReader(hass)
 
     async def _async_update_data(self):
         try:
             report = await self.reader.read()
+            self._publish_position(report)
             programme = await self.programme_reader.read(report)
             return {**report, "programme": programme}
         except (HomeAssistantError, OSError, ValueError) as exc:
+            self._publish_position({})
             self.programme_reader.clear()
             raise UpdateFailed(str(exc)) from exc
+
+    def _publish_position(self, report):
+        self.manager.playback_report = report
+        callback = getattr(self.manager, "programme_observed", None)
+        if callback is not None:
+            callback(report)
 
 
 class CurrentBroadcast(CoordinatorEntity, SensorEntity):
