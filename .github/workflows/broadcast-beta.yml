@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/broadcast-beta.yml'
       - 'custom_components/firetv_channel_manager/manifest.json'
+      - 'tests/test_tuning.py'
 concurrency:
   group: broadcast-beta-release
   cancel-in-progress: false
