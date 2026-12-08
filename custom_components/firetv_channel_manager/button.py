@@ -57,6 +57,61 @@ class Manager:
                 return str(value["adb_response"])
         return ""
 
+    async def power_state(self):
+        # Prefer actual Android wakefulness to possibly stale HA state.
+        try:
+            raw = await self.command("dumpsys power")
+            match = re.search(r"(?m)^\s*mWakefulness=(Awake|Asleep|Dozing|Dreaming)\b", raw)
+            if match:
+                return "off" if match.group(1) in ("Asleep", "Dozing") else "on"
+        except Exception:
+            pass
+        state = self.hass.states.get(self.entity)
+        if state is not None:
+            if state.state in ("off", "standby"):
+                return "off"
+            if state.state in ("on", "idle", "playing", "paused", "buffering"):
+                return "on"
+        return "unknown"
+
+    async def wait_power(self, expected, timeout=60, cancellable=True):
+        for _ in range(timeout // 2):
+            if cancellable and self.cancel:
+                raise HomeAssistantError("Vorgang abgebrochen.")
+            if await self.power_state() == expected:
+                return
+            await asyncio.sleep(2)
+        raise HomeAssistantError("TV-Betriebszustand nicht bestätigt: " + expected)
+
+    async def with_power(self, operation, restore=True):
+        initial = await self.power_state()
+        if initial == "unknown":
+            raise HomeAssistantError("TV-Betriebszustand unbekannt. Kein automatischer Tastendruck.")
+        woke = initial == "off"
+        complete = False
+        try:
+            if woke:
+                self.notify("Fernseher wird automatisch eingeschaltet.")
+                try:
+                    await self.hass.services.async_call("media_player", "turn_on", {"entity_id": self.entity}, blocking=True)
+                except Exception:
+                    await self.command("input keyevent 224")
+                await self.wait_power("on")
+                await asyncio.sleep(3)
+            await operation()
+            complete = True
+        finally:
+            # Import selection requires manual confirmation. Do not shut down
+            # while that dialog is open, but restore on an error.
+            if woke and (restore or not complete):
+                try:
+                    if await self.power_state() != "off":
+                        await self.command("input keyevent 223")
+                        await self.wait_power("off", timeout=30, cancellable=False)
+                except Exception as exc:
+                    self.notify("Automatische Standby-Wiederherstellung fehlgeschlagen: " + str(exc))
+                    raise HomeAssistantError("Standby nicht bestätigt.") from exc
+
     async def key(self, *keys):
         if self.cancel:
             raise HomeAssistantError("Sicherung abgebrochen")
@@ -181,7 +236,7 @@ class Manager:
         await self.select(filename)
         root = ET.fromstring(await self.xml())
         labels = list(dict.fromkeys(v for node in root.iter("node") for v in (node.get("text", ""), node.get("content-desc", "")) if v))
-        self.notify("Richtige Importdatei ausgewählt. Weitere Importbestätigung nicht automatisch ausgelöst.\nDatei: " + filename + "\nMenü:\n" + "\n".join(labels)[:10000])
+        self.notify("Richtige Importdatei ausgewählt. Weitere Importbestätigung nicht automatisch ausgelöst. Falls der TV automatisch eingeschaltet wurde, bleibt er bis zur manuellen Bestätigung eingeschaltet.\nDatei: " + filename + "\nMenü:\n" + "\n".join(labels)[:10000])
 
     async def verify_order(self):
         data = await self.store.async_load() or {}
@@ -272,10 +327,10 @@ class ManagerButton(ButtonEntity):
                     await stage(m, original=self.kind == "original")
                 elif self.kind == "verify":
                     m.cancel = False
-                    await m.verify_order()
+                    await m.with_power(m.verify_order)
                 elif self.kind == "import":
                     m.cancel = False
-                    await m.open_import()
+                    await m.with_power(m.open_import, restore=False)
             except Exception as exc:
                 m.notify("Sicherung gestoppt: " + str(exc))
                 raise HomeAssistantError(str(exc)) from exc
