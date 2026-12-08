@@ -96,6 +96,55 @@ def build_preview(rows, guide):
         raise HomeAssistantError("Restliche Senderreihenfolge verändert.")
     return chosen, preview, result
 
+
+def native_candidate(raw, planned):
+    """Preserve native record bytes, changing only column 2 and row order."""
+    bom = b"\xef\xbb\xbf" if raw.startswith(b"\xef\xbb\xbf") else b""
+    body = raw[len(bom):]
+    # Native exports use one physical line per station. Reject unfamiliar layouts
+    # rather than silently changing the manufacturer's serialization.
+    records = body.splitlines(keepends=True)
+    by_id = {}
+    for record in records:
+        payload = record.rstrip(b"\r\n")
+        ending = record[len(payload):]
+        if ending not in (b"\n", b"\r\n", b""):
+            raise HomeAssistantError("Unbekannter nativer Zeilenumbruch.")
+        fields = list(csv.reader([payload.decode("utf-8")], strict=True))
+        if len(fields) != 1 or len(fields[0]) != 7:
+            raise HomeAssistantError("Nativer CSV-Datensatz nicht eindeutig.")
+        row = fields[0]
+        match = re.fullmatch(rb'([^,\r\n]*,)([0-9]+)(,.*)', payload)
+        if not match or int(match.group(2)) != int(row[1]):
+            raise HomeAssistantError("Native Programmplatzspalte nicht eindeutig.")
+        key = tuple(row[:1] + row[2:])
+        if key in by_id:
+            raise HomeAssistantError("Native Datensätze nicht eindeutig.")
+        by_id[key] = (match.group(1), match.group(3), ending)
+    if len(by_id) != len(planned):
+        raise HomeAssistantError("Nativer Senderbestand stimmt nicht überein.")
+    result = []
+    used = set()
+    default_ending = next((v[2] for v in by_id.values() if v[2]), b"\n")
+    for i, row in enumerate(planned):
+        key = tuple(row[:1] + row[2:])
+        if key not in by_id or key in used or not re.fullmatch(r"[0-9]+", row[1]):
+            raise HomeAssistantError("Nativer Datensatz nicht eindeutig zuordenbar.")
+        used.add(key)
+        prefix, suffix, ending = by_id[key]
+        # An unterminated original final record must not merge with its successor.
+        if i < len(planned)-1 and not ending:
+            ending = default_ending
+        if i == len(planned)-1:
+            ending = default_ending if body.endswith(b"\n") and not ending else ending
+            if not body.endswith(b"\n"):
+                ending = b""
+        result.append(prefix + row[1].encode("ascii") + suffix + ending)
+    candidate = bom + b"".join(result)
+    if list(csv.reader(io.StringIO(candidate.decode("utf-8-sig"), newline=""))) != planned:
+        raise HomeAssistantError("Native CSV-Rückprüfung fehlgeschlagen.")
+    return candidate
+
 async def prepare(manager, notify=True):
     if not manager.hass.services.has_service("tv_guide", "get_personal_channels"):
         raise HomeAssistantError("TV Guide ist nicht geladen.")
@@ -160,10 +209,8 @@ async def prepare(manager, notify=True):
     await manager.store.async_save(existing)
     chosen, preview, planned = build_preview(rows, existing["guide_order"])
     # Preview only: do not place a candidate on the TV before validating import semantics.
-    out = io.StringIO(newline="")
-    csv.writer(out, dialect, lineterminator="\r\n" if "\r\n" in text else "\n").writerows(planned)
-    candidate = out.getvalue().encode("utf-8-sig" if raw.startswith(b"\xef\xbb\xbf") else "utf-8")
-    existing["guide_preview"] = {"matched": len(chosen), "requested": len(order), "lines": preview, "candidate_base64": base64.b64encode(candidate).decode("ascii"), "source_sha256": digest, "expected_prefix": [{"number": int(row[1]), "name": row[4], "dvb_id": row[3]} for row in planned[:len(chosen)]]}
+    candidate = native_candidate(raw, planned)
+    existing["guide_preview"] = {"matched": len(chosen), "requested": len(order), "lines": preview, "candidate_base64": base64.b64encode(candidate).decode("ascii"), "native_format": True, "source_sha256": digest, "expected_prefix": [{"number": int(row[1]), "name": row[4], "dvb_id": row[3]} for row in planned[:len(chosen)]]}
     await manager.store.async_save(existing)
     if notify:
         manager.notify(f"Original-CSV gesichert: {len(rows)} Sender.\nTV Guide: {len(order)} Sender; {len(chosen)} eindeutig zugeordnet.\n" + "\n".join(preview) + "\nVorschau lokal gespeichert; kein Import ausgeführt.")
@@ -178,6 +225,8 @@ async def stage(manager, original=False):
         raise HomeAssistantError("Original-CSV fehlt. Zuerst TV Guide abgleichen.")
     if not original and not preview:
         raise HomeAssistantError("Keine aktuelle TV-Guide-Vorschau vorhanden.")
+    if not original and not preview.get("native_format"):
+        raise HomeAssistantError("Alte CSV-Vorschau. Bitte TV Guide CSV erneut übertragen.")
     if not original and not preview.get("matched"):
         raise HomeAssistantError("Keine Sender eindeutig zugeordnet.")
     if not original and preview.get("source_sha256") != data.get("native_latest", {}).get("sha256"):
@@ -238,7 +287,7 @@ async def stage(manager, original=False):
             raise HomeAssistantError("Datei konnte nicht abgeschlossen werden.")
     finally:
         await manager.command("rm -f " + q)
-    data["staged"] = {"path": path, "sha256": digest, "original": original, "count": len(after), "expected_prefix": [{"number": int(row[1]), "name": row[4], "dvb_id": row[3]} for row in after[:(50 if original else preview["matched"])]]}
+    data["staged"] = {"path": path, "sha256": digest, "original": original, "native_format": True, "count": len(after), "expected_prefix": [{"number": int(row[1]), "name": row[4], "dvb_id": row[3]} for row in after[:(50 if original else preview["matched"])]]}
     await manager.store.async_save(data)
     manager.notify(f"{len(after)} Sender auf virtuellen Datenträger übertragen und per SHA-256 geprüft.\nDatei: {path}\n" + ("Originalsenderliste bereit." if original else f"TV Guide: {preview['matched']} von {preview['requested']} zugeordnet.") + "\nNoch nicht importiert. Die Senderreihenfolge am TV bleibt unverändert.")
 
