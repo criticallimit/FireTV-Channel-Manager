@@ -8,6 +8,7 @@ from time import monotonic
 
 from homeassistant.exceptions import HomeAssistantError
 from .guide_sync import build_preview
+from .command_gate import foreground_slot
 from .inventory import parse_broadcast_export
 
 
@@ -138,9 +139,7 @@ async def guide_channel_for_tuning(manager, data, channel_id):
 
 
 async def tune_channel(manager, channel_id):
-    if manager.lock.locked():
-        raise HomeAssistantError("Senderverwaltung läuft bereits.")
-    async with manager.lock:
+    async with foreground_slot(manager):
         manager.cancel = False
         data = await manager.store.async_load() or {}
         guide_channel = await guide_channel_for_tuning(manager, data, channel_id)
@@ -151,9 +150,7 @@ async def tune_channel(manager, channel_id):
 async def tune_number(manager, number):
     """Direct programme number, validated against the last verified export."""
     numeric_command(number)
-    if manager.lock.locked():
-        raise HomeAssistantError("Senderverwaltung läuft bereits.")
-    async with manager.lock:
+    async with foreground_slot(manager):
         manager.cancel = False
         rows = verified_rows(await manager.store.async_load() or {})
         matches = [row for row in rows if int(row[1]) == number]
@@ -178,7 +175,11 @@ async def tune_verified(manager, number, name, channel_id):
     """Use a verified channel list; acknowledge key dispatch, not playback."""
     if manager.cancel:
         raise HomeAssistantError("Senderwahl abgebrochen.")
-    result = await manager.command(fast_tune_command(number))
+    started = monotonic()
+    try:
+        result = await manager.command(fast_tune_command(number))
+    finally:
+        manager.last_tune_command_seconds = round(monotonic() - started, 3)
     lines = result.splitlines()
     if "TV_OFF" in lines:
         raise HomeAssistantError("Fernseher zuerst einschalten.")

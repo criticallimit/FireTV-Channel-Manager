@@ -3,6 +3,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.core import callback
+from .command_gate import foreground_slot
 
 DOMAIN = "firetv_channel_manager"
 
@@ -54,9 +55,7 @@ class TelevisionSwitch(SwitchEntity):
         self._apply_source(event.data.get("new_state"))
 
     async def _change(self, expected):
-        if self.manager.lock.locked():
-            raise HomeAssistantError("Senderverwaltung läuft bereits. TV-Steuerung vorübergehend gesperrt.")
-        async with self.manager.lock:
+        async with foreground_slot(self.manager):
             self.manager.cancel = False
             try:
                 await self.manager.set_power(expected)

@@ -1,6 +1,7 @@
 """Read the television's real product and software metadata."""
 import re
 from homeassistant.exceptions import HomeAssistantError
+from .command_gate import background_slot
 
 DOMAIN = "firetv_channel_manager"
 PROPERTIES = {
@@ -108,9 +109,11 @@ async def refresh_device_info(manager, entry_id):
     from homeassistant.helpers import device_registry as dr
     registry = dr.async_get(manager.hass)
     device = registry.async_get_device(identifiers={(DOMAIN, entry_id)})
-    if device is None or manager.lock.locked():
+    if device is None:
         return False
-    async with manager.lock:
+    async with background_slot(manager) as acquired:
+        if not acquired:
+            return False
         try:
             raw = await manager.command(COMMAND)
             values = parse_device_info(raw)

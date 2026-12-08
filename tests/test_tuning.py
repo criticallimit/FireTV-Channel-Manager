@@ -1071,3 +1071,70 @@ class RetailDeviceMetadataTests(unittest.TestCase):
         result = parse_device_info("manufacturer=Amazon\nmodel=AFTUNKNOWN\nfire_os=8.1.8.6\n")
         self.assertEqual(result["manufacturer"], "Amazon")
         self.assertEqual(result["model"], "AFTUNKNOWN")
+
+
+class ForegroundPriorityTests(unittest.IsolatedAsyncioTestCase):
+    async def test_control_waits_only_for_read_and_prevents_next_read(self):
+        import asyncio
+        from fcm_test.command_gate import background_slot, foreground_slot
+        manager = types.SimpleNamespace(lock=asyncio.Lock())
+        order = []
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def sample():
+            async with background_slot(manager) as acquired:
+                self.assertTrue(acquired)
+                entered.set()
+                await release.wait()
+                order.append("read")
+
+        async def command():
+            async with foreground_slot(manager):
+                order.append("control")
+
+        reader = asyncio.create_task(sample())
+        await entered.wait()
+        control = asyncio.create_task(command())
+        await asyncio.sleep(0)
+        self.assertTrue(manager._foreground_waiting)
+        async with background_slot(manager) as acquired:
+            self.assertFalse(acquired)
+        release.set()
+        await asyncio.gather(reader, control)
+        self.assertEqual(order, ["read", "control"])
+        self.assertFalse(manager.lock.locked())
+        async with manager.lock:
+            with self.assertRaises(RuntimeError):
+                async with foreground_slot(manager):
+                    self.fail("must not queue behind a native import")
+
+    async def test_numeric_command_not_dropped_during_status_read(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from fcm_test.command_gate import background_slot
+        from fcm_test.tuning import tune_number
+        manager = types.SimpleNamespace(lock=asyncio.Lock(), cancel=False,
+            store=types.SimpleNamespace(async_load=AsyncMock(return_value=TuningTests().data())),
+            command=AsyncMock(return_value="SENT"))
+        async with background_slot(manager):
+            control = asyncio.create_task(tune_number(manager, 2))
+            await asyncio.sleep(0)
+            manager.command.assert_not_awaited()
+        result = await control
+        self.assertEqual(result["number"], 2)
+        manager.command.assert_awaited_once()
+
+    async def test_unknown_channel_does_not_repeat_full_log_scan_each_poll(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from fcm_test.playback import PlaybackReader, STARTUP_COMMAND, CURRENT_COMMAND
+        fixture = PlaybackReaderRecoveryTests()
+        manager = types.SimpleNamespace(lock=asyncio.Lock(),
+            command=AsyncMock(return_value=fixture.raw(fixture.sections())),
+            store=types.SimpleNamespace(async_load=AsyncMock(return_value={})))
+        reader = PlaybackReader(manager)
+        self.assertEqual((await reader.read())["status"], "unknown_channel")
+        self.assertEqual((await reader.read())["status"], "unknown_channel")
+        self.assertEqual([call.args[0] for call in manager.command.await_args_list],
+                         [STARTUP_COMMAND, CURRENT_COMMAND])

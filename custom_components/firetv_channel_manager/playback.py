@@ -1,6 +1,8 @@
 """Read-only diagnostic for identifying the current native TV channel."""
 import re
 import unicodedata
+from time import monotonic
+from .command_gate import background_slot
 from homeassistant.exceptions import HomeAssistantError
 
 COMMAND = (
@@ -49,7 +51,9 @@ async def inspect_playback(manager):
                 "active_session": session, "session_status": status,
                 "saved_session": cached, "saved_session_matches": restored,
                 "parsed_result": mapped_programme(observed, rows, list_kind=verified_list_kind(data)),
-                "device_properties": getattr(manager, "device_metadata_diagnostics", {})}
+                "device_properties": getattr(manager, "device_metadata_diagnostics", {}),
+                "last_playback_query_seconds": getattr(manager, "last_playback_query_seconds", None),
+                "last_tune_command_seconds": getattr(manager, "last_tune_command_seconds", None)}
 
 
 # Do not read the entire log on every poll. Restrict to the known tuner tag,
@@ -318,16 +322,27 @@ class PlaybackReader:
         self.tracker = PlaybackTracker()
         self.initial_sample = True
         self.recover_history = True
+        self.last_full_history_at = None
 
     async def read(self):
         from .tuning import verified_rows
-        if self.manager.lock.locked():
-            return {"name": None, "number": None, "status": "busy"}
-        async with self.manager.lock:
+        async with background_slot(self.manager) as acquired:
+            if not acquired:
+                return {"name": None, "number": None, "status": "busy"}
             try:
                 startup = self.initial_sample
-                sections = parse_probe(await self.manager.command(
-                    STARTUP_COMMAND if startup or self.recover_history else CURRENT_COMMAND))
+                started = monotonic()
+                # Full log scans are expensive. Only use them on initial
+                # acquisition or recovery, at most once per 120 seconds.
+                full = (startup or self.recover_history) and (
+                    self.last_full_history_at is None or started - self.last_full_history_at >= 120)
+                if full:
+                    self.last_full_history_at = started
+                try:
+                    raw = await self.manager.command(STARTUP_COMMAND if full else CURRENT_COMMAND)
+                finally:
+                    self.manager.last_playback_query_seconds = round(monotonic() - started, 3)
+                sections = parse_probe(raw)
                 data = await self.manager.store.async_load() or {}
                 try:
                     rows = verified_rows(data)
