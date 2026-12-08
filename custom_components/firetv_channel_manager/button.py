@@ -12,7 +12,6 @@ from .guide_sync import prepare, stage, export_paths, read_verified, compare_exp
 from .controls import REMOTE_KEYS, press_remote_key
 from .operations import run_operation
 from .transport import DirectADB
-from .storage_cache import RevisionStore
 from .broadcast_plan import save_broadcast_preview, plan_broadcast_restore
 from .broadcast_experimental import run_experimental
 from .inventory import (read_broadcast_overview, require_verified_sync_groups,
@@ -56,9 +55,7 @@ class Manager:
         self.entity = entry.data.get("entity_id")
         self.host = entry.data.get("host")
         self.transport = DirectADB(hass, self.host, entry.data.get("mac")) if self.host else None
-        key = DOMAIN + "." + entry.entry_id
-        self.store = RevisionStore(Store(hass, 1, key))
-        self.playback_store = Store(hass, 1, key + ".playback")
+        self.store = Store(hass, 1, DOMAIN + "." + entry.entry_id)
         self.lock = asyncio.Lock()
         self.notification_id = DOMAIN + "_" + entry.entry_id
         self.cancel = False
@@ -550,7 +547,7 @@ class ManagerButton(ButtonEntity):
     def __init__(self, entry, manager, kind):
         self.manager, self.kind = manager, kind
         self._attr_unique_id = f"{entry.entry_id}_{kind}"
-        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Smart TV Manager for Amazon Fire TV")
+        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Smart TV Manager for Amazon Fire TV", manufacturer="Fire TV", model="Fire TV Smart TV")
 
     async def async_press(self):
         await run_operation(self.manager, self.kind)
@@ -565,7 +562,7 @@ class RemoteButton(ButtonEntity):
         self.manager, self.kind = manager, kind
         _, self._attr_name, self._attr_icon = REMOTE_KEYS[kind]
         self._attr_unique_id = f"{entry.entry_id}_remote_{kind}"
-        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Smart TV Manager for Amazon Fire TV")
+        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Smart TV Manager for Amazon Fire TV", manufacturer="Fire TV", model="Fire TV Smart TV")
 
     async def async_press(self):
         await press_remote_key(self.manager, self.kind)

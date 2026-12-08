@@ -1,8 +1,6 @@
 """Read-only diagnostic for identifying the current native TV channel."""
 import re
 import unicodedata
-from time import monotonic
-from .command_gate import background_slot
 from homeassistant.exceptions import HomeAssistantError
 
 COMMAND = (
@@ -37,43 +35,38 @@ async def inspect_playback(manager):
         report = parse_probe(await manager.command(COMMAND))
         production = parse_probe(await manager.command(STARTUP_COMMAND))
         session, status = current_session(production)
-        from .tuning import channel_snapshot
-        data = await channel_snapshot(manager)
-        cached = await read_saved_playback(manager, data)
+        data = await manager.store.async_load() or {}
+        cached = data.get(PLAYBACK_CACHE)
         tracker = PlaybackTracker()
         restored = restore_session(tracker, production, cached)
-        rows = data["rows"]
+        from .tuning import verified_rows
+        try:
+            rows = verified_rows(data)
+        except HomeAssistantError:
+            rows = ()
         observed = tracker.update(production, rows, startup=True)
         return {**report, "production_sample": production,
                 "active_session": session, "session_status": status,
                 "saved_session": cached, "saved_session_matches": restored,
-                "parsed_result": mapped_programme(observed, rows, list_kind=verified_list_kind(data)),
-                "device_properties": getattr(manager, "device_metadata_diagnostics", {}),
-                "last_playback_query_seconds": getattr(manager, "last_playback_query_seconds", None),
-                "last_tune_command_seconds": getattr(manager, "last_tune_command_seconds", None),
-                "live_sensor_report": getattr(manager, "playback_report", {}),
-                "performance": dict(getattr(manager, "playback_metrics", {}))}
+                "parsed_result": mapped_programme(observed, rows, list_kind=verified_list_kind(data))}
 
 
-# Use the full retained log query verified in the physical TV diagnostic.
-# Limit the returned data AFTER filtering, never the number of input records.
-# In standby only the power dump is needed; outside Live TV only power and
-# foreground activity are needed. Markers stay identical for the parser.
+# Do not read the entire log on every poll. Restrict to the known tuner tag,
+# current process, and epoch timestamps. The initial result may be unknown.
 CURRENT_COMMAND = (
-    "echo FCM_POWER; P=$(dumpsys power | grep -E 'mWakefulness=' | head -n 4); printf '%s\\n' \"$P\"; "
-    "echo FCM_ACTIVITY; L=0; case \"$P\" in *mWakefulness=Awake*) "
-    "A=$(dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' | head -n 8); "
-    "printf '%s\\n' \"$A\"; case \"$A\" in *com.amazon.tv.livetv/.TvChannelsPlayerActivity*) L=1;; esac;; esac; "
-    "echo FCM_TUNER; if [ \"$L\" = 1 ]; then "
-    "dumpsys tv_input | sed -n '/sessionStateMap:/,/mainSessionToken:/p' | "
-    "grep -E 'SessionState@|inputId:|sessionId:|callingPid:|sessionToken:|mainSessionToken:|currentChannel(Name|Number|Uri):' | head -n 60; fi; "
-    "echo FCM_MEDIA; if [ \"$L\" = 1 ]; then date +%s; pidof com.amazon.tv.livetv; fi; "
-    "echo FCM_TUNE_EVENTS; if [ \"$L\" = 1 ]; then "
-    "logcat -d -v epoch 2>/dev/null | grep -E 'tvsdk_HbbTvTisSession.*onChannelChanged|StationTuner.*Tune to' | tail -n 80; fi; "
+    "echo FCM_POWER; dumpsys power | grep -E 'mWakefulness=' | head -n 4; "
+    "echo FCM_ACTIVITY; dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' | head -n 8; "
+    "echo FCM_TUNER; dumpsys tv_input | sed -n '/sessionStateMap:/,/mainSessionToken:/p' | "
+    "grep -E 'SessionState@|inputId:|sessionId:|callingPid:|sessionToken:|mainSessionToken:|currentChannel(Name|Number|Uri):' | head -n 60; "
+    "echo FCM_MEDIA; date +%s; pidof com.amazon.tv.livetv; "
+    "echo FCM_TUNE_EVENTS; logcat -d -t 3000 -v epoch 2>/dev/null | grep -E 'tvsdk_HbbTvTisSession.*onChannelChanged|StationTuner.*Tune to' | tail -n 80; "
     "echo FCM_END"
 )
-STARTUP_COMMAND = CURRENT_COMMAND
-
+STARTUP_COMMAND = CURRENT_COMMAND.replace(
+    "logcat -d -t 3000 -v epoch 2>/dev/null | grep -E 'tvsdk_HbbTvTisSession.*onChannelChanged|StationTuner.*Tune to' | tail -n 80;",
+    "logcat -d -v epoch 2>/dev/null "
+    "| grep -E 'tvsdk_HbbTvTisSession.*onChannelChanged|StationTuner.*Tune to' | tail -n 80;"
+)
 LIVE = re.compile(r"com\.amazon\.tv\.livetv/\.TvChannelsPlayerActivity(?:Alias)?(?:[\s}]|$)")
 EVENT = re.compile(r"^\s*(\d{9,}(?:\.\d+)?)\s+(\d+)\s+\d+\s+[VDIWEF]\s+StationTuner\s*:\s*Tune to\s+(.+?)\s*$")
 INPUT_KIND = {"satellite": "satellite", "cable": "cable", "terrestrial": "terrestrial"}
@@ -173,7 +166,7 @@ class PlaybackTracker:
             self.watermark = max(self.watermark or 0, self.last_event)
         self.session = self.last = self.last_event = None
 
-    def update(self, sections, rows=(), *, startup=False, since=None):
+    def update(self, sections, rows=(), *, startup=False):
         session, status = current_session(sections)
         if session is None:
             # Missing/partial dumpsys during a short interruption is not a
@@ -225,8 +218,7 @@ class PlaybackTracker:
                 native_history = initial_history and result is not None and "service_id" in result
                 age = now - stamp
                 newer_in_same_session = not new_session and self.last_event is not None
-                after_inactive = since is not None and stamp >= since and result is not None and 'service_id' in result
-                if age >= -1 and (age <= 30 or native_history or newer_in_same_session or after_inactive) and (self.last_event is None or stamp > self.last_event) and (self.watermark is None or stamp > self.watermark):
+                if age >= -1 and (age <= 30 or native_history or newer_in_same_session) and (self.last_event is None or stamp > self.last_event) and (self.watermark is None or stamp > self.watermark):
                     self.last_event = stamp
                     self.last = result
                     if self.last is not None and native_history and age > 30:
@@ -318,112 +310,51 @@ def playback_record(tracker):
             "selection": dict(tracker.last)}
 
 
-
-async def read_saved_playback(manager, snapshot):
-    store = getattr(manager, "playback_store", None)
-    if store is not None:
-        value = await store.async_load()
-        if isinstance(value, dict) and PLAYBACK_CACHE in value:
-            return value[PLAYBACK_CACHE]
-    return snapshot.get(PLAYBACK_CACHE)
-
-
-async def write_saved_playback(manager, record):
-    store = getattr(manager, "playback_store", None)
-    if store is not None:
-        await store.async_save({PLAYBACK_CACHE: record})
-    else:
-        # Compatibility with test managers / older internal callers.
-        data = await manager.store.async_load() or {}
-        if record is None:
-            data.pop(PLAYBACK_CACHE, None)
-        else:
-            data[PLAYBACK_CACHE] = record
-        await manager.store.async_save(data)
-
-
-def poll_seconds(report):
-    status = report.get("status")
-    if status in ("off", "unavailable"):
-        return 60
-    if status in ("not_live_tv", "not_broadcast"):
-        return 30
-    return 15
-
-
 class PlaybackReader:
     """One TV sample for every HA sensor and the programme input."""
     def __init__(self, manager):
         self.manager = manager
         self.tracker = PlaybackTracker()
         self.initial_sample = True
-        self.saved_loaded = False
-        self.saved_record = None
-        self.last_inactive_clock = None
-        self.metrics = {"samples": 0, "full_history": 0, "skipped_busy": 0,
-                        "storage_writes": 0, "adb_seconds_total": 0.0}
-        manager.playback_metrics = self.metrics
+        self.recover_history = True
 
     async def read(self):
-        from .tuning import channel_snapshot
-        async with background_slot(self.manager) as acquired:
-            if not acquired:
-                self.metrics["skipped_busy"] += 1
-                return {"name": None, "number": None, "status": "busy"}
+        from .tuning import verified_rows
+        if self.manager.lock.locked():
+            return {"name": None, "number": None, "status": "busy"}
+        async with self.manager.lock:
             try:
                 startup = self.initial_sample
-                started = monotonic()
-                # The actual diagnostic on this TV has proven this exact
-                # retained-log command works. Do not use unsupported -t epoch
-                # or a global record count that can silently lose TV events.
-                self.metrics["samples"] += 1
+                sections = parse_probe(await self.manager.command(
+                    STARTUP_COMMAND if startup or self.recover_history else CURRENT_COMMAND))
+                data = await self.manager.store.async_load() or {}
                 try:
-                    raw = await self.manager.command(CURRENT_COMMAND)
-                finally:
-                    duration = monotonic() - started
-                    self.manager.last_playback_query_seconds = round(duration, 3)
-                    self.metrics["adb_seconds_total"] = round(self.metrics["adb_seconds_total"] + duration, 3)
-                sections = parse_probe(raw)
+                    rows = verified_rows(data)
+                except HomeAssistantError:
+                    rows = ()
                 session, session_status = current_session(sections)
-                if session is not None:
-                    self.metrics["full_history"] += 1
-
-                # The archive is only loaded/reparsed on a revision change.
-                # All updates of the archive are serialized by manager.lock.
-                data = await channel_snapshot(self.manager)
-                rows = data["rows"]
-                if not self.saved_loaded:
-                    self.saved_record = await read_saved_playback(self.manager, data)
-                    self.saved_loaded = True
-                    # Migrate once without rewriting the existing archive.
-                    if self.saved_record is not None and getattr(self.manager, "playback_store", None) is not None:
-                        if data.get(PLAYBACK_CACHE) == self.saved_record:
-                            await write_saved_playback(self.manager, self.saved_record)
-                            self.metrics["storage_writes"] += 1
                 if session is not None and self.tracker.session is None:
-                    restore_session(self.tracker, sections, self.saved_record)
-                clock = sections["media"].splitlines()
-                device_clock = int(clock[0]) if clock and clock[0].isdigit() else None
-                if device_clock is not None and self.last_inactive_clock is not None and device_clock < self.last_inactive_clock:
-                    self.last_inactive_clock = None
-                report = self.tracker.update(sections, rows, startup=startup and session is not None,
-                                             since=self.last_inactive_clock)
-                if session_status in ("off", "not_live_tv", "not_broadcast") and device_clock is not None:
-                    self.last_inactive_clock = device_clock
-                elif session is not None and report.get("status") == "live_tv":
-                    self.last_inactive_clock = None
+                    restore_session(self.tracker, sections, data.get(PLAYBACK_CACHE))
+                report = self.tracker.update(sections, rows, startup=startup and session is not None)
                 if report.get("status") == "live_tv" or session_status in ("off", "not_live_tv", "not_broadcast"):
                     self.initial_sample = False
+                # A missing log during normal polling triggers a full retained
+                # history read next time, rather than losing all future events.
+                self.recover_history = report.get("status") == "unknown_channel" or session_status == "unknown"
                 saved = playback_record(self.tracker)
-                clear = (session_status in ("off", "not_live_tv", "not_broadcast") or
-                         (session is not None and self.tracker.session is not None and
-                          isinstance(self.saved_record, dict) and
-                          self.saved_record.get("session") != list(self.tracker.session)) or
-                         (session is not None and self.tracker.last_event is not None and self.tracker.last is None))
-                if (saved is not None and saved != self.saved_record) or (saved is None and self.saved_record is not None and clear):
-                    await write_saved_playback(self.manager, saved)
-                    self.saved_record = saved
-                    self.metrics["storage_writes"] += 1
+                if saved is not None and data.get(PLAYBACK_CACHE) != saved:
+                    await self.manager.store.async_save({**data, PLAYBACK_CACHE: saved})
+                elif (saved is None and PLAYBACK_CACHE in data and
+                      (session_status in ("off", "not_live_tv", "not_broadcast") or
+                       (session is not None and self.tracker.session is not None and
+                        (data.get(PLAYBACK_CACHE) or {}).get("session") != list(self.tracker.session)) or
+                       (session is not None and self.tracker.last_event is not None and self.tracker.last is None))):
+                    updated = dict(data)
+                    updated.pop(PLAYBACK_CACHE, None)
+                    await self.manager.store.async_save(updated)
                 return mapped_programme(report, rows, list_kind=verified_list_kind(data))
             except (HomeAssistantError, OSError, ValueError):
+                # An ADB failure must not discard the last observed session.
+                # On reconnection, compare session and replay retained events.
+                self.recover_history = True
                 raise

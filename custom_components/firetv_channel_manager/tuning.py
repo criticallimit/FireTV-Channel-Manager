@@ -8,7 +8,6 @@ from time import monotonic
 
 from homeassistant.exceptions import HomeAssistantError
 from .guide_sync import build_preview
-from .command_gate import foreground_slot
 from .inventory import parse_broadcast_export
 
 
@@ -72,37 +71,8 @@ def verified_rows(data):
     return rows
 
 
-async def channel_snapshot(manager):
-    """Reuse the checked row projection until the native archive changes."""
-    revision = getattr(manager.store, "revision", None)
-    cached = getattr(manager, "_verified_snapshot", None)
-    if revision is not None and cached is not None and cached[0] == revision:
-        return cached[1]
-    data = await manager.store.async_load() or {}
-    try:
-        rows, error = verified_rows(data), None
-    except HomeAssistantError as exc:
-        rows, error = [], str(exc)
-    snapshot = {"rows": rows, "error": error, "guide_order": data.get("guide_order") or [],
-                "broadcast_experimental_active": data.get("broadcast_experimental_active", False),
-                "broadcast_tuning": {"group": (data.get("broadcast_tuning") or {}).get("group")},
-                "last_observed_playback": data.get("last_observed_playback"), "resolved": {}}
-    if revision is not None and revision == getattr(manager.store, "revision", None):
-        manager._verified_snapshot = (revision, snapshot)
-    return snapshot
-
-
-def require_rows(snapshot):
-    if snapshot["error"] is not None:
-        raise HomeAssistantError(snapshot["error"])
-    return snapshot["rows"]
-
-
 def resolve_channel(data, guide_channel):
-    return resolve_channel_rows(verified_rows(data), guide_channel)
-
-
-def resolve_channel_rows(rows, guide_channel):
+    rows = verified_rows(data)
     chosen, _, _ = build_preview(rows, [guide_channel])
     if len(chosen) != 1:
         raise HomeAssistantError("Sender ist in der verifizierten TV-Liste nicht zugeordnet.")
@@ -168,27 +138,24 @@ async def guide_channel_for_tuning(manager, data, channel_id):
 
 
 async def tune_channel(manager, channel_id):
-    async with foreground_slot(manager):
+    if manager.lock.locked():
+        raise HomeAssistantError("Senderverwaltung läuft bereits.")
+    async with manager.lock:
         manager.cancel = False
-        snapshot = await channel_snapshot(manager)
-        rows = require_rows(snapshot)
-        guide_channel = await guide_channel_for_tuning(manager, snapshot, channel_id)
-        key = guide_channel["name"]
-        resolved = snapshot["resolved"]
-        if key not in resolved:
-            if len(resolved) >= 128:
-                resolved.clear()
-            resolved[key] = resolve_channel_rows(rows, guide_channel)
-        number, name = resolved[key]
+        data = await manager.store.async_load() or {}
+        guide_channel = await guide_channel_for_tuning(manager, data, channel_id)
+        number, name = resolve_channel(data, guide_channel)
         return await tune_verified(manager, number, name, channel_id)
 
 
 async def tune_number(manager, number):
     """Direct programme number, validated against the last verified export."""
     numeric_command(number)
-    async with foreground_slot(manager):
+    if manager.lock.locked():
+        raise HomeAssistantError("Senderverwaltung läuft bereits.")
+    async with manager.lock:
         manager.cancel = False
-        rows = require_rows(await channel_snapshot(manager))
+        rows = verified_rows(await manager.store.async_load() or {})
         matches = [row for row in rows if int(row[1]) == number]
         if len(matches) != 1:
             raise HomeAssistantError("Programmplatz nicht in der verifizierten Senderliste.")
@@ -211,11 +178,7 @@ async def tune_verified(manager, number, name, channel_id):
     """Use a verified channel list; acknowledge key dispatch, not playback."""
     if manager.cancel:
         raise HomeAssistantError("Senderwahl abgebrochen.")
-    started = monotonic()
-    try:
-        result = await manager.command(fast_tune_command(number))
-    finally:
-        manager.last_tune_command_seconds = round(monotonic() - started, 3)
+    result = await manager.command(fast_tune_command(number))
     lines = result.splitlines()
     if "TV_OFF" in lines:
         raise HomeAssistantError("Fernseher zuerst einschalten.")
@@ -223,7 +186,4 @@ async def tune_verified(manager, number, name, channel_id):
         raise HomeAssistantError("Bitte zuerst Live-TV öffnen. Kein Tastendruck gesendet.")
     if "SENT" not in lines:
         raise HomeAssistantError("Senderbefehl konnte nicht gesendet werden.")
-    refresh = getattr(manager, "request_playback_refresh", None)
-    if refresh is not None:
-        refresh(number)
     return {"sent": True, "channel_id": channel_id, "number": number, "name": name}
