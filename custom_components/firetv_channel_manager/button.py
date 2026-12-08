@@ -38,6 +38,9 @@ def parse_page(xml):
     focused = next((n for n in root.iter("node") if n.get("focused") == "true"), None)
     return root, total, rows, focused
 
+def import_completed(labels, filename, count):
+    return {"Importieren der Sender abgeschlossen", "Datei:", filename, "Importierte Sender:", str(count), "Fertig"}.issubset(set(labels))
+
 class Manager:
     def __init__(self, hass, entry):
         self.hass = hass
@@ -51,7 +54,10 @@ class Manager:
         persistent_notification.async_create(self.hass, message, title="Fire TV Channel Manager", notification_id=self.notification_id)
 
     async def command(self, command):
-        result = await self.hass.services.async_call("androidtv", "adb_command", {"entity_id": self.entity, "command": command}, blocking=True, return_response=True)
+        try:
+            result = await asyncio.wait_for(self.hass.services.async_call("androidtv", "adb_command", {"entity_id": self.entity, "command": command}, blocking=True, return_response=True), timeout=45)
+        except TimeoutError as exc:
+            raise HomeAssistantError("ADB-Zeitlimit überschritten.") from exc
         for value in (result or {}).values():
             if isinstance(value, dict) and value.get("adb_response") is not None:
                 return str(value["adb_response"])
@@ -218,7 +224,18 @@ class Manager:
             await self.key(key)
         raise HomeAssistantError("Menüpunkt nicht sicher erreichbar: " + label)
 
+    async def dismiss_screensaver(self):
+        root = ET.fromstring(await self.xml())
+        for _ in range(3):
+            if not any(n.get("package") == "com.amazon.ftv.screensaver" for n in root.iter("node")):
+                return
+            await self.key(4)
+            await asyncio.sleep(.5)
+            root = ET.fromstring(await self.xml())
+        raise HomeAssistantError("Bildschirmschoner konnte nicht beendet werden.")
+
     async def open_hdplus(self):
+        await self.dismiss_screensaver()
         try:
             parse_page(await self.xml())
             return
@@ -320,10 +337,17 @@ class Manager:
             raise HomeAssistantError("Importdatei nicht sichtbar: " + filename)
         await self.start_import_trace(staged)
         await self.select(filename)
-        root = ET.fromstring(await self.xml())
-        labels = list(dict.fromkeys(v for node in root.iter("node") for v in (node.get("text", ""), node.get("content-desc", "")) if v))
-        trace = await self.capture_import_trace(dialog=labels, status="file_selected")
-        self.notify("Datei ausgewählt. Bitte Import am TV abschließen, falls ein Bestätigungsdialog erscheint. Danach Senderreihenfolge überprüfen.\n\n" + self.trace_text(trace))
+        self.notify("Import läuft – warte auf bestätigten Abschluss.")
+        for _ in range(15):
+            root = ET.fromstring(await self.xml())
+            labels = list(dict.fromkeys(v for node in root.iter("node") for v in (node.get("text", ""), node.get("content-desc", "")) if v))
+            if import_completed(labels, filename, staged["count"]):
+                await self.capture_import_trace(dialog=labels, status="completed")
+                await self.select("Fertig")
+                return
+            await asyncio.sleep(1)
+        await self.capture_import_trace(dialog=labels, status="unconfirmed")
+        raise HomeAssistantError("Importabschluss nicht eindeutig bestätigt. Kein weiterer automatischer Tastendruck.")
 
     async def verify_order(self):
         data = await self.store.async_load() or {}
@@ -369,32 +393,36 @@ class Manager:
                 await self.store.async_save(data)
                 diffs = report["differences"]
                 self.notify(f"Frischer TV-Export: {fresh_path}\nSoll: {report['expected_count']} Sender; Ist: {report['actual_count']} Sender.\nDVB-Bestand identisch: {report['same_inventory']}; eindeutige Programmplätze: {report['unique_slots']}.\nAbweichende Plätze: {len(diffs)}.\n" + ("\n".join(diffs[:60]) if diffs else ("Reihenfolge verifiziert." if report["verified"] else "Bestand nicht verifiziert.")) + ("\nWeitere Abweichungen lokal gespeichert." if len(diffs)>60 else ""))
-                return
+                return report
             await asyncio.sleep(2)
         raise HomeAssistantError("Kein neuer nativer Export gefunden; keine Reihenfolge bestätigt.")
 
-    async def status(self):
-        data = await self.store.async_load() or {}
-        original = data.get("native_original")
-        staged = data.get("staged")
+    async def synchronize(self, original=False):
+        if await self.power_state() != "on":
+            raise HomeAssistantError("Fernseher zuerst einschalten (Wake-on-LAN bleibt separat).")
+        self.notify("1/4 – Senderliste vorbereiten.")
         if not original:
-            self.notify("Noch keine native Originalsicherung vorhanden.")
-            return
-        message = f"Original gesichert: {original['name']} ({original['created']})"
-        if staged:
-            message += f"\nZuletzt übertragen: {staged['count']} Sender, {staged['path']}. Import nicht verifiziert."
-        self.notify(message)
+            await prepare(self, notify=False)
+        await stage(self, original=original)
+        self.notify("2/4 – Native Importdatei öffnen.")
+        await self.open_import()
+        self.notify("3/4 – Import abgeschlossen. Senderreihenfolge überprüfen.")
+        report = await self.verify_order()
+        if not report["verified"]:
+            raise HomeAssistantError(f"Import nicht verifiziert: {len(report['differences'])} abweichende Plätze. Diagnose anzeigen.")
+        self.notify(f"4/4 – {'Original wiederhergestellt' if original else 'TV Guide synchronisiert'}. {report['actual_count']} Sender; keine abweichenden Programmplätze.")
+
 
 async def async_setup_entry(hass, entry, async_add_entities):
     manager = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities([ManagerButton(entry, manager, kind) for kind in ("cancel", "transfer", "original", "import", "verify", "diagnose_csv")])
+    async_add_entities([ManagerButton(entry, manager, kind) for kind in ("cancel", "transfer", "original", "diagnose_csv")])
 
 class ManagerButton(ButtonEntity):
     _attr_has_entity_name = True
     def __init__(self, entry, manager, kind):
         self.manager, self.kind = manager, kind
         self._attr_unique_id = f"{entry.entry_id}_{kind}"
-        self._attr_name = {"backup": "HD+ Senderliste sichern", "cancel": "Sicherung abbrechen", "status": "Sicherungsstatus anzeigen", "guide": "TV Guide abgleichen und Original-CSV sichern", "transfer": "TV Guide CSV übertragen", "original": "Original-CSV zur Wiederherstellung übertragen", "import": "Nativen Senderimport öffnen", "verify": "TV-Senderreihenfolge überprüfen", "diagnose_csv": "Diagnose anzeigen"}[kind]
+        self._attr_name = {"backup": "HD+ Senderliste sichern", "cancel": "Sicherung abbrechen", "status": "Sicherungsstatus anzeigen", "guide": "TV Guide abgleichen und Original-CSV sichern", "transfer": "TV Guide synchronisieren", "original": "Originalsenderliste wiederherstellen", "import": "Nativen Senderimport öffnen", "verify": "TV-Senderreihenfolge überprüfen", "diagnose_csv": "Diagnose anzeigen"}[kind]
         self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Fire TV Channel Manager", manufacturer="Fire TV", model="HD+ Senderverwaltung")
     async def async_press(self):
         m = self.manager
@@ -407,17 +435,9 @@ class ManagerButton(ButtonEntity):
             try:
                 if self.kind in ("transfer", "original"):
                     m.cancel = False
-                    if self.kind == "transfer":
-                        await prepare(m, notify=False)
-                    await stage(m, original=self.kind == "original")
+                    await asyncio.wait_for(m.synchronize(original=self.kind == "original"), timeout=900)
                 elif self.kind == "diagnose_csv":
                     await m.diagnosis()
-                elif self.kind == "verify":
-                    m.cancel = False
-                    await m.with_power(m.verify_order)
-                elif self.kind == "import":
-                    m.cancel = False
-                    await m.with_power(m.open_import, restore=False)
             except Exception as exc:
                 m.notify("Sicherung gestoppt: " + str(exc))
                 raise HomeAssistantError(str(exc)) from exc
