@@ -315,3 +315,42 @@ class ChannelOverviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([call.args[0] for call in manager.select.await_args_list],
                          ["Live-TV", "Sender hinzufügen und verwalten"])
         manager.command.assert_awaited_once_with("am start -a android.settings.SETTINGS")
+
+
+    def test_real_resource_ids_nonfocusable_rows(self):
+        from fcm_test.inventory import parse_channel_overview
+        # Reduced from actual Xiaomi overview; ARD is clipped at bottom.
+        prefix = "com.amazon.tv.livetv:id/"
+        def n(text, ident, selected=False):
+            return f'<node package="com.amazon.tv.livetv" resource-id="{prefix}{ident}" text="{text}" focusable="false" selected="{str(selected).lower()}"/>'
+        parts = [
+            n("Live-TV-Quellen", "channel_management_screen_title"),
+            n("Meine Listen", "pinned_list_header_text"),
+            n("Lieblingssender", "orderable_row_title", True),
+            n("50 Sender", "orderable_row_subtitle"),
+            n("Broadcast-Sender", "channel_management_station_group_category_title"),
+            n("HD+", "orderable_row_title"),
+            n("1049 Sender", "orderable_row_subtitle"),
+            n("Terrestrische Sender", "orderable_row_title"),
+            n("Zum Hinzufügen auswählen", "orderable_row_subtitle"),
+            n("Kabelsender", "orderable_row_title"),
+            n("Zum Hinzufügen auswählen", "orderable_row_subtitle"),
+            n("Streaming-Sender", "channel_management_station_group_category_title"),
+            n("Prime Video", "orderable_row_title"),
+            n("136 Sender", "orderable_row_subtitle"),
+            n("ARD Mediathek", "orderable_row_title"),
+            n("Favoriten bearbeiten", "remote_hint_heading"),
+        ]
+        result = parse_channel_overview("<hierarchy>" + "".join(parts) + "</hierarchy>")
+        rows = {r["label"]: r for r in result["visible_entries"]}
+        self.assertEqual(len(rows), 6)
+        self.assertEqual(rows["Lieblingssender"]["displayed_count"], 50)
+        self.assertTrue(rows["Lieblingssender"]["selected"])
+        self.assertEqual(rows["HD+"]["displayed_count"], 1049)
+        self.assertEqual(rows["HD+"]["category"], "Broadcast-Sender")
+        self.assertEqual(rows["Prime Video"]["displayed_count"], 136)
+        self.assertEqual(rows["Prime Video"]["category"], "Streaming-Sender")
+        self.assertIsNone(rows["Kabelsender"]["displayed_count"])
+        self.assertIsNone(rows["ARD Mediathek"]["subtitle"])
+        self.assertIsNone(result["displayed_total"])
+        self.assertFalse(result["complete_inventory"])

@@ -54,6 +54,32 @@ def manage_count(xml):
     return next(iter(counts)) if len(counts) == 1 else None
 
 
+def resource_rows(root):
+    """Parse native orderable rows even when their text nodes are not focusable."""
+    category = None
+    current = None
+    rows = []
+    for node in root.iter("node"):
+        if node.get("package") != "com.amazon.tv.livetv":
+            continue
+        ident = node.get("resource-id", "").rsplit("/", 1)[-1]
+        value = node.get("text", "").strip()
+        if ident in ("pinned_list_header_text", "channel_management_station_group_category_title"):
+            category = value or None
+            current = None
+        elif ident == "orderable_row_title":
+            current = None
+            if value:
+                current = {"label": value, "category": category, "displayed_count": None,
+                           "subtitle": None, "selected": node.get("selected") == "true"}
+                rows.append(current)
+        elif ident == "orderable_row_subtitle" and current is not None and current["subtitle"] is None:
+            current["subtitle"] = value or None
+            counts = set(displayed_counts(value))
+            current["displayed_count"] = next(iter(counts)) if len(counts) == 1 else None
+    return rows
+
+
 def parse_channel_overview(xml, total=None):
     root = menu_root(xml)
     labels = visible_labels(root)
@@ -62,6 +88,10 @@ def parse_channel_overview(xml, total=None):
     # These are actual observed headings, not a whitelist of source providers.
     if not any(v in labels for v in ("Live-TV-Quellen", "Meine Listen", "Broadcast-Sender", "Alle Sender verwalten")):
         raise HomeAssistantError("Übersicht der Senderverwaltung nicht eindeutig erkannt.")
+    native_rows = resource_rows(root)
+    if native_rows:
+        return {"displayed_total": total, "visible_entries": native_rows, "visible_labels": labels,
+                "scope": "visible_overview_only", "complete_inventory": False}
     rows = []
     for node in root.iter("node"):
         if node.get("focusable") != "true" or node.get("enabled") != "true":

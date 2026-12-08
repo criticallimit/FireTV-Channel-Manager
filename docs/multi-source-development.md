@@ -22,3 +22,13 @@ be assumed. Favourites can overlap with source lists; visible row counts are
 not summed. Inspect each actual native export mechanism only if the overview
 has no complete export. Keep the original HD+ backup/import path unchanged
 until complete real-device evidence and tests exist.
+
+### Observed Xiaomi overview, 8 December 2026
+
+The overview shows 50 favourites (cross-source), HD+ 1049, terrestrial and
+cable with an add prompt, Prime Video 136, and ARD Mediathek partly clipped.
+Actual title and subtitle nodes are not focusable and use orderable_row_title
+and orderable_row_subtitle resource IDs. Parse these by native resource IDs.
+The current total is unknown; do not treat 1535 as confirmed. No universal
+export option is visible in the supplied part of the overview. Inspect the
+cross-source favourites editor without modifying membership or order.
