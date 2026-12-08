@@ -4,6 +4,9 @@ on:
   push:
     paths:
       - 'release-trigger.txt'
+concurrency:
+  group: marketplace-release
+  cancel-in-progress: true
 permissions:
   contents: write
 jobs:
@@ -70,6 +73,9 @@ jobs:
           cd custom_components/firetv_channel_manager
           zip -r ../../firetv_channel_manager.zip . -x '*/__pycache__/*' '__pycache__/*' '*.apk'
       - run: |
+          if gh release view v0.1.12 --json assets --jq '.assets[].name' | grep -Fxq firetv_channel_manager.zip; then
+            echo "Release already published"; exit 0
+          fi
           gh release create v0.1.12 firetv_channel_manager.zip --target "$GITHUB_SHA" --title "0.1.12 - HD+ Sicherung" --notes "Small bugfixes"
         env:
           GH_TOKEN: ${{ github.token }}
