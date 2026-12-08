@@ -1125,10 +1125,10 @@ class ForegroundPriorityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["number"], 2)
         manager.command.assert_awaited_once()
 
-    async def test_unknown_channel_does_not_repeat_full_log_scan_each_poll(self):
+    async def test_unknown_channel_uses_same_proven_read(self):
         import asyncio
         from unittest.mock import AsyncMock
-        from fcm_test.playback import PlaybackReader, STARTUP_COMMAND, incremental_command
+        from fcm_test.playback import PlaybackReader, CURRENT_COMMAND
         fixture = PlaybackReaderRecoveryTests()
         manager = types.SimpleNamespace(lock=asyncio.Lock(),
             command=AsyncMock(return_value=fixture.raw(fixture.sections())),
@@ -1137,7 +1137,7 @@ class ForegroundPriorityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await reader.read())["status"], "unknown_channel")
         self.assertEqual((await reader.read())["status"], "unknown_channel")
         self.assertEqual([call.args[0] for call in manager.command.await_args_list],
-                         [STARTUP_COMMAND, incremental_command(1796749200)])
+                         [CURRENT_COMMAND, CURRENT_COMMAND])
 
 
 class ResourceEfficiencyTests(unittest.IsolatedAsyncioTestCase):
@@ -1197,17 +1197,16 @@ class ResourceEfficiencyTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(command.count('if [ "$L" = 1 ]'), 3)
 
 
-class IncrementalLogTests(unittest.IsolatedAsyncioTestCase):
+
+class RetainedLogRegressionTests(unittest.IsolatedAsyncioTestCase):
     async def test_real_diagnostic_sequence_and_no_global_line_limit(self):
         import asyncio
         from unittest.mock import AsyncMock
-        from fcm_test.playback import PlaybackReader, STARTUP_COMMAND, incremental_command
+        from fcm_test.playback import PlaybackReader, CURRENT_COMMAND
         fixture = PlaybackReaderRecoveryTests()
         native = NativeTunerEventTests()
         vox = native.native("1796759125.860", "VOX HD", 91).replace("service_id=11110", "service_id=61201")
         cable = native.native("1796759220.807", "kabel eins HD", 92).replace("service_id=11110", "service_id=61302")
-        # Simulate the customer's actual event timestamps and the log window
-        # overflowing with irrelevant entries between polls.
         samples = [
             fixture.raw(fixture.sections(vox, clock="1796759128")),
             fixture.raw(fixture.sections("", clock="1796759210")),
@@ -1220,17 +1219,40 @@ class IncrementalLogTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await reader.read())["name"], "VOX HD")
         self.assertEqual((await reader.read())["name"], "VOX HD")
         self.assertEqual((await reader.read())["name"], "kabel eins HD")
-        self.assertEqual(manager.command.await_args_list[0].args[0], STARTUP_COMMAND)
-        self.assertEqual(manager.command.await_args_list[1].args[0], incremental_command(1796759128))
-        command = manager.command.await_args_list[2].args[0]
-        self.assertIn("-t '1796759207.000'", command)
-        self.assertNotIn("-t 3000", command)
-        self.assertEqual(reader.metrics["incremental_samples"], 2)
+        self.assertEqual([call.args[0] for call in manager.command.await_args_list],
+                         [CURRENT_COMMAND] * 3)
+        self.assertEqual(reader.metrics["full_history"], 3)
+        self.assertIn("logcat -d -v epoch", CURRENT_COMMAND)
+        self.assertNotIn("logcat -d -t", CURRENT_COMMAND)
 
-    def test_incremental_shell_syntax(self):
+    def test_actual_shell_pipeline_retains_event_after_4000_unrelated_lines(self):
         import subprocess
-        from fcm_test.playback import incremental_command, STARTUP_COMMAND
-        command = incremental_command(1796759231)
-        subprocess.run(["sh", "-n"], input=command, text=True, check=True)
-        self.assertIn("-t '1796759228.000'", command)
-        self.assertEqual(incremental_command(None), STARTUP_COMMAND)
+        import os
+        import tempfile
+        from fcm_test.playback import CURRENT_COMMAND, parse_probe, PlaybackTracker
+        fixture = NativeTunerEventTests()
+        event = fixture.native("1796759220.807", "kabel eins HD", 92)
+        sections = fixture.sections(event, clock="1796759231")
+        with tempfile.TemporaryDirectory() as tmp:
+            commands = {
+                "dumpsys": "#!/bin/sh\ncase \"$1\" in\n"
+                           "power) printf '%s\\n' 'mWakefulness=Awake';;\n"
+                           "activity) printf '%s\\n' 'mResumedActivity: ActivityRecord{ com.amazon.tv.livetv/.TvChannelsPlayerActivity }';;\n"
+                           "tv_input) printf '%s\\n' 'sessionStateMap:'; cat \"$FCM_TEST_TUNER\";;\nesac\n",
+                "logcat": "#!/bin/sh\ncase \" $* \" in *' -t '*) exit 1;; esac\ncat \"$FCM_TEST_LOG\"\n",
+                "date": "#!/bin/sh\nprintf '%s\\n' 1796759231\n",
+                "pidof": "#!/bin/sh\nprintf '%s\\n' 123\n",
+            }
+            for name, script in commands.items():
+                file = Path(tmp, name)
+                file.write_text(script)
+                file.chmod(0o755)
+            log = Path(tmp, "log.txt")
+            log.write_text(event + "\n" + "1796759221.000 1 1 I Other: unrelated\n" * 4000)
+            tuner = Path(tmp, "tuner.txt")
+            tuner.write_text(sections["tuner"] + "\n")
+            env = {**os.environ, "PATH": tmp + os.pathsep + os.environ["PATH"],
+                   "FCM_TEST_TUNER": str(tuner), "FCM_TEST_LOG": str(log)}
+            raw = subprocess.check_output(["sh", "-c", CURRENT_COMMAND], env=env, text=True)
+            result = PlaybackTracker().update(parse_probe(raw), startup=True)
+            self.assertEqual(result["name"], "kabel eins HD")

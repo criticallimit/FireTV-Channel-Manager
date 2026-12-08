@@ -55,8 +55,8 @@ async def inspect_playback(manager):
                 "performance": dict(getattr(manager, "playback_metrics", {}))}
 
 
-# Do not read the entire log on every poll. Restrict to the known tuner tag,
-# current process, and epoch timestamps. The initial result may be unknown.
+# Use the full retained log query verified in the physical TV diagnostic.
+# Limit the returned data AFTER filtering, never the number of input records.
 # In standby only the power dump is needed; outside Live TV only power and
 # foreground activity are needed. Markers stay identical for the parser.
 CURRENT_COMMAND = (
@@ -69,26 +69,10 @@ CURRENT_COMMAND = (
     "grep -E 'SessionState@|inputId:|sessionId:|callingPid:|sessionToken:|mainSessionToken:|currentChannel(Name|Number|Uri):' | head -n 60; fi; "
     "echo FCM_MEDIA; if [ \"$L\" = 1 ]; then date +%s; pidof com.amazon.tv.livetv; fi; "
     "echo FCM_TUNE_EVENTS; if [ \"$L\" = 1 ]; then "
-    "logcat -d -t 3000 -v epoch 2>/dev/null | grep -E 'tvsdk_HbbTvTisSession.*onChannelChanged|StationTuner.*Tune to' | tail -n 80; fi; "
+    "logcat -d -v epoch 2>/dev/null | grep -E 'tvsdk_HbbTvTisSession.*onChannelChanged|StationTuner.*Tune to' | tail -n 80; fi; "
     "echo FCM_END"
 )
-STARTUP_COMMAND = CURRENT_COMMAND.replace(
-    "logcat -d -t 3000 -v epoch",
-    "logcat -d -v epoch"
-)
-
-def incremental_command(device_clock):
-    """Read by device time, not total message count. Overlap for races."""
-    if type(device_clock) is not int or device_clock < 1000000000:
-        return STARTUP_COMMAND
-    since = max(1000000000, device_clock - 3)
-    return CURRENT_COMMAND.replace("logcat -d -t 3000 -v epoch",
-                                   f"logcat -d -t '{since}.000' -v epoch")
-
-
-def sample_clock(sections):
-    lines = sections["media"].splitlines()
-    return int(lines[0]) if lines and lines[0].isdigit() else None
+STARTUP_COMMAND = CURRENT_COMMAND
 
 LIVE = re.compile(r"com\.amazon\.tv\.livetv/\.TvChannelsPlayerActivity(?:Alias)?(?:[\s}]|$)")
 EVENT = re.compile(r"^\s*(\d{9,}(?:\.\d+)?)\s+(\d+)\s+\d+\s+[VDIWEF]\s+StationTuner\s*:\s*Tune to\s+(.+?)\s*$")
@@ -372,13 +356,10 @@ class PlaybackReader:
         self.manager = manager
         self.tracker = PlaybackTracker()
         self.initial_sample = True
-        self.recover_history = True
-        self.last_full_history_at = None
-        self.last_sample_clock = None
         self.saved_loaded = False
         self.saved_record = None
         self.metrics = {"samples": 0, "full_history": 0, "skipped_busy": 0,
-                        "storage_writes": 0, "adb_seconds_total": 0.0, "incremental_samples": 0}
+                        "storage_writes": 0, "adb_seconds_total": 0.0}
         manager.playback_metrics = self.metrics
 
     async def read(self):
@@ -390,42 +371,20 @@ class PlaybackReader:
             try:
                 startup = self.initial_sample
                 started = monotonic()
-                # Run full log recovery at startup or, while unresolved, at
-                # most once every five minutes. Ordinary samples still track
-                # recent tuner events every 15 seconds while watching.
-                # Periodic bounded reconciliation even for a known station.
-                # This also recovers if the firmware rejects time-based log reads.
-                full = (self.last_sample_clock is None or
-                        self.last_full_history_at is None or
-                        started - self.last_full_history_at >= 300)
-                command = STARTUP_COMMAND if full else incremental_command(self.last_sample_clock)
+                # The actual diagnostic on this TV has proven this exact
+                # retained-log command works. Do not use unsupported -t epoch
+                # or a global record count that can silently lose TV events.
                 self.metrics["samples"] += 1
-                if not full:
-                    self.metrics["incremental_samples"] += 1
                 try:
-                    raw = await self.manager.command(command)
+                    raw = await self.manager.command(CURRENT_COMMAND)
                 finally:
                     duration = monotonic() - started
                     self.manager.last_playback_query_seconds = round(duration, 3)
                     self.metrics["adb_seconds_total"] = round(self.metrics["adb_seconds_total"] + duration, 3)
                 sections = parse_probe(raw)
                 session, session_status = current_session(sections)
-                clock = sample_clock(sections)
-                if session is not None and clock is not None:
-                    if full:
-                        self.last_full_history_at = started
-                        self.metrics["full_history"] += 1
-                    if self.last_sample_clock is not None and clock < self.last_sample_clock:
-                        # TV clock corrected backwards: reacquire on the next poll.
-                        self.last_sample_clock = None
-                        self.last_full_history_at = None
-                        self.tracker = PlaybackTracker()
-                        self.initial_sample = True
-                    else:
-                        self.last_sample_clock = clock
-                elif session_status in ("off", "not_live_tv", "not_broadcast"):
-                    self.last_sample_clock = None
-                    self.last_full_history_at = None
+                if session is not None:
+                    self.metrics["full_history"] += 1
 
                 # The archive is only loaded/reparsed on a revision change.
                 # All updates of the archive are serialized by manager.lock.
@@ -444,7 +403,6 @@ class PlaybackReader:
                 report = self.tracker.update(sections, rows, startup=startup and session is not None)
                 if report.get("status") == "live_tv" or session_status in ("off", "not_live_tv", "not_broadcast"):
                     self.initial_sample = False
-                self.recover_history = report.get("status") == "unknown_channel" or session_status == "unknown"
                 saved = playback_record(self.tracker)
                 clear = (session_status in ("off", "not_live_tv", "not_broadcast") or
                          (session is not None and self.tracker.session is not None and
