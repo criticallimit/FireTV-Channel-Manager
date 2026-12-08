@@ -4,6 +4,7 @@ from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.core import callback
 from .command_gate import foreground_slot
+from .followup import observed_power
 
 DOMAIN = "firetv_channel_manager"
 
@@ -26,15 +27,36 @@ class TelevisionSwitch(SwitchEntity):
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
         if self.manager.transport is not None:
-            state = await self.manager.power_state()
-            self._attr_available = True
-            self._attr_is_on = state == "on" if state in ("on", "off") else None
+            self.manager.power_observed = self._apply_playback
+            report = getattr(self.manager, "playback_report", {})
+            value = observed_power(report)
+            if value is None:
+                state = await self.manager.power_state()
+                value = state == "on" if state in ("on", "off") else None
+            self._attr_is_on = value
+            self._attr_available = value is not None
             self.async_write_ha_state()
             return
         self.async_on_remove(async_track_state_change_event(
             self.hass, [self.manager.entity], self._source_changed
         ))
         self._apply_source(self.hass.states.get(self.manager.entity))
+
+    @callback
+    def _apply_playback(self, report):
+        value = observed_power(report)
+        if value is None and report.get("status") != "unavailable":
+            return
+        available = value is not None
+        if self._attr_is_on != value or self._attr_available != available:
+            self._attr_is_on = value
+            self._attr_available = available
+            self.async_write_ha_state()
+
+    async def async_will_remove_from_hass(self):
+        if getattr(self.manager, "power_observed", None) == self._apply_playback:
+            self.manager.power_observed = None
+        await super().async_will_remove_from_hass()
 
     @callback
     def _apply_source(self, state):
@@ -64,7 +86,7 @@ class TelevisionSwitch(SwitchEntity):
                     state = await self.manager.power_state()
                 except Exception:
                     state = "unknown"
-                self._attr_available = self.manager.transport is not None or state in ("on", "off")
+                self._attr_available = state in ("on", "off")
                 self._attr_is_on = state == "on" if state in ("on", "off") else None
                 self.async_write_ha_state()
         refresh = getattr(self.manager, "request_playback_refresh", None)

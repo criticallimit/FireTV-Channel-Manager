@@ -87,7 +87,7 @@ class PlaybackCoordinator(DataUpdateCoordinator):
             return {**report, "programme": programme}
         except (HomeAssistantError, OSError, ValueError) as exc:
             self.update_interval = timedelta(seconds=60)
-            self._publish_position({})
+            self._publish_position({"status": "unavailable"})
             self.programme_reader.clear()
             raise UpdateFailed(str(exc)) from exc
 
@@ -162,6 +162,9 @@ class PlaybackCoordinator(DataUpdateCoordinator):
 
     def _publish_position(self, report):
         self.manager.playback_report = report
+        power_callback = getattr(self.manager, "power_observed", None)
+        if power_callback is not None:
+            power_callback(report)
         callback = getattr(self.manager, "programme_observed", None)
         if callback is not None:
             callback(report)

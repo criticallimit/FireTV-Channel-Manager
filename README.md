@@ -60,3 +60,6 @@ While watching Live TV the shared playback sample runs every 15 seconds; outside
 
 ## Stability rollback (1.0.26)
 The playback and control implementation is restored to the pre-stream, pre-Bridge 1.0.19 baseline. No parallel ADB connections or automatic APK provisioning are active. One guarded migration command stops only the previously installed experimental Smart TV Bridge on the first reachable awake TV; it is not uninstalled. Existing entities, channel archive and guide synchronization are unchanged. Shared polling and explicit tuning follow-up remain. Event-only updates are deferred pending physical-device diagnostics.
+
+## 1.0.27 regression corrections
+Restore the shared power-state observer and wake/source recovery based on the last confirmed inactive TV timestamp, which were lost in the rollback. No changes to the verified shell query, polling intervals, APK provisioning, or transport. Regression tests exercise actual reader recovery and switch publication.

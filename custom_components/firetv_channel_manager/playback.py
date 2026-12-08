@@ -173,7 +173,7 @@ class PlaybackTracker:
             self.watermark = max(self.watermark or 0, self.last_event)
         self.session = self.last = self.last_event = None
 
-    def update(self, sections, rows=(), *, startup=False):
+    def update(self, sections, rows=(), *, startup=False, since=None):
         session, status = current_session(sections)
         if session is None:
             # Missing/partial dumpsys during a short interruption is not a
@@ -225,7 +225,8 @@ class PlaybackTracker:
                 native_history = initial_history and result is not None and "service_id" in result
                 age = now - stamp
                 newer_in_same_session = not new_session and self.last_event is not None
-                if age >= -1 and (age <= 30 or native_history or newer_in_same_session) and (self.last_event is None or stamp > self.last_event) and (self.watermark is None or stamp > self.watermark):
+                after_inactive = since is not None and stamp >= since and result is not None and 'service_id' in result
+                if age >= -1 and (age <= 30 or native_history or newer_in_same_session or after_inactive) and (self.last_event is None or stamp > self.last_event) and (self.watermark is None or stamp > self.watermark):
                     self.last_event = stamp
                     self.last = result
                     if self.last is not None and native_history and age > 30:
@@ -358,6 +359,7 @@ class PlaybackReader:
         self.initial_sample = True
         self.saved_loaded = False
         self.saved_record = None
+        self.last_inactive_clock = None
         self.metrics = {"samples": 0, "full_history": 0, "skipped_busy": 0,
                         "storage_writes": 0, "adb_seconds_total": 0.0}
         manager.playback_metrics = self.metrics
@@ -400,7 +402,16 @@ class PlaybackReader:
                             self.metrics["storage_writes"] += 1
                 if session is not None and self.tracker.session is None:
                     restore_session(self.tracker, sections, self.saved_record)
-                report = self.tracker.update(sections, rows, startup=startup and session is not None)
+                clock = sections["media"].splitlines()
+                device_clock = int(clock[0]) if clock and clock[0].isdigit() else None
+                if device_clock is not None and self.last_inactive_clock is not None and device_clock < self.last_inactive_clock:
+                    self.last_inactive_clock = None
+                report = self.tracker.update(sections, rows, startup=startup and session is not None,
+                                             since=self.last_inactive_clock)
+                if session_status in ("off", "not_live_tv", "not_broadcast") and device_clock is not None:
+                    self.last_inactive_clock = device_clock
+                elif session is not None and report.get("status") == "live_tv":
+                    self.last_inactive_clock = None
                 if report.get("status") == "live_tv" or session_status in ("off", "not_live_tv", "not_broadcast"):
                     self.initial_sample = False
                 saved = playback_record(self.tracker)

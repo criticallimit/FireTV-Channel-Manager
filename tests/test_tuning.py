@@ -1305,3 +1305,58 @@ class StabilityRollbackTests(unittest.TestCase):
         self.assertIn("am force-stop de.criticallimit.firetvbridge", sensor)
         self.assertNotIn("pm uninstall", sensor)
         self.assertIn("background_slot(self.manager)", sensor)
+
+
+class RollbackRegressionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_real_reader_recovers_wake_selection_after_30_seconds(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from fcm_test.playback import PlaybackReader
+        fixture = PlaybackReaderRecoveryTests()
+        native = NativeTunerEventTests()
+        state = {}
+        async def load():
+            return dict(state)
+        async def save(data):
+            state.clear()
+            state.update(data)
+        manager = types.SimpleNamespace(lock=asyncio.Lock(),
+            command=AsyncMock(return_value=fixture.raw(fixture.sections(native.native()))),
+            store=types.SimpleNamespace(async_load=load, async_save=save))
+        reader = PlaybackReader(manager)
+        self.assertEqual((await reader.read())["name"], "ZDF HD")
+        manager.command.return_value = fixture.raw(fixture.sections("", clock="1796749210", power="Asleep"))
+        self.assertEqual((await reader.read())["status"], "off")
+        event = native.native("1796749220.807", "kabel eins HD", 92)
+        manager.command.return_value = fixture.raw(fixture.sections(event, clock="1796749260"))
+        self.assertEqual((await reader.read())["name"], "kabel eins HD")
+
+    def test_inactive_clock_does_not_authorize_older_event(self):
+        from fcm_test.playback import PlaybackTracker
+        fixture = NativeTunerEventTests()
+        event = fixture.native("1796759220.807", "kabel eins HD", 92)
+        sections = fixture.sections(event, clock="1796759260")
+        self.assertEqual(PlaybackTracker().update(sections, since=1796759230)["status"], "unknown_channel")
+
+    def test_power_switch_receives_shared_observations(self):
+        import ast
+        from fcm_test.followup import observed_power
+        root = Path(__file__).resolve().parents[1] / "custom_components/firetv_channel_manager"
+        def method(file, cls, name):
+            node = next(n for n in ast.parse((root / file).read_text()).body
+                        if isinstance(n, ast.ClassDef) and n.name == cls)
+            fn = next(n for n in node.body if isinstance(n, ast.FunctionDef) and n.name == name)
+            fn.decorator_list = []
+            scope = {"observed_power": observed_power}
+            exec(compile(ast.Module(body=[fn], type_ignores=[]), "<regression>", "exec"), scope)
+            return scope[name]
+        apply = method("switch.py", "TelevisionSwitch", "_apply_playback")
+        publish = method("sensor.py", "PlaybackCoordinator", "_publish_position")
+        changes = []
+        switch = types.SimpleNamespace(_attr_is_on=None, _attr_available=False)
+        switch.async_write_ha_state = lambda: changes.append((switch._attr_is_on, switch._attr_available))
+        manager = types.SimpleNamespace(power_observed=lambda r: apply(switch, r))
+        coordinator = types.SimpleNamespace(manager=manager)
+        for status in ("live_tv", "live_tv", "busy", "off", "not_live_tv", "unavailable", "unknown_channel"):
+            publish(coordinator, {"status": status})
+        self.assertEqual(changes, [(True, True), (False, True), (True, True), (None, False), (True, True)])
