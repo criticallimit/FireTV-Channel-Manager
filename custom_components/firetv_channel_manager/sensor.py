@@ -26,6 +26,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
     manager = hass.data[DOMAIN][entry.entry_id]
     coordinator = PlaybackCoordinator(hass, entry, manager)
     manager.request_playback_refresh = coordinator.request_after_control
+    manager.restart_event_stream = coordinator.restart_event_stream
     entry.async_on_unload(coordinator.close_control_refresh)
     # A powered-off/unreachable TV must not prevent integration setup.
     await coordinator.async_refresh()
@@ -109,6 +110,12 @@ class PlaybackCoordinator(DataUpdateCoordinator):
     def _start_stream(self, coroutine):
         return self.entry.async_create_background_task(
             self.hass, coroutine, name=f"{DOMAIN}_{self.entry_id}_event_stream")
+
+    @callback
+    def restart_event_stream(self):
+        self.monitor.stop()
+        self.update_interval = SCAN_INTERVAL
+        self.request_after_control(reconcile=True)
 
     @callback
     def _event_received(self):

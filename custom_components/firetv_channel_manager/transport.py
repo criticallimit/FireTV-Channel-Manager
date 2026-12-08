@@ -106,6 +106,7 @@ class DirectADB:
         self.device = None
         self.signer = None
         self.lock = asyncio.Lock()
+        self.bridge_secret = None
 
     async def _connect(self):
         if self.device is not None and self.device.available:
@@ -153,6 +154,45 @@ class DirectADB:
                                          type(exc).__name__) from exc
 
     async def event_chunks(self, command):
+        """Prefer the authenticated TV app; fall back before announcing a new stream."""
+        if self.bridge_secret:
+            from .bridge import bridge_chunks
+            announced = False
+            try:
+                async for chunk in bridge_chunks(self.host, self.bridge_secret):
+                    announced = True
+                    yield chunk
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                if announced:
+                    # Let EventMonitor re-reconcile on a new stream.
+                    raise
+            else:
+                if announced:
+                    return
+        async for chunk in self._adb_event_chunks(command):
+            yield chunk
+
+    async def install_bridge(self, apk):
+        # Never uninstall an existing package to work around a signature mismatch.
+        async with self.lock:
+            target = '/data/local/tmp/fcm-smart-tv-bridge.apk'
+            try:
+                async with asyncio.timeout(90):
+                    await self._connect()
+                    await self.device.push(str(apk), target, transport_timeout_s=10, read_timeout_s=20)
+                    result = await self.device.shell('pm install -r ' + target, read_timeout_s=50, timeout_s=60)
+                    if 'Success' not in result.splitlines():
+                        raise HomeAssistantError('Bridge-Installation fehlgeschlagen: ' + result[:300])
+            finally:
+                try:
+                    if self.device is not None and self.device.available:
+                        await self.device.shell('rm -f ' + target, read_timeout_s=5, timeout_s=5)
+                except Exception:
+                    pass
+
+    async def _adb_event_chunks(self, command):
         """One separate read-only TCP connection; control device stays untouched."""
         peer = DirectADB(self.hass, self.host, self.mac)
         peer.signer = self.signer

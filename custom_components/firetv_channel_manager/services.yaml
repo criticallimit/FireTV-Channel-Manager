@@ -95,3 +95,22 @@ inspect_playback:
       name: Bisherige ADB-Entität (nur bei älterer Einrichtung)
       selector:
         text:
+
+bridge_setup:
+  name: Smart TV Bridge einrichten (experimentell)
+  description: Installiert und koppelt die lokale APK; überprüft den verschlüsselten Kanal. ADB-Sicherheitsabfragen bleiben aktiv.
+  fields:
+    host:
+      selector:
+        text:
+    install:
+      default: true
+      selector:
+        boolean:
+bridge_disable:
+  name: Smart TV Bridge deaktivieren
+  description: Beendet die Bridge-Nutzung und wechselt zurück auf ADB.
+  fields:
+    host:
+      selector:
+        text:

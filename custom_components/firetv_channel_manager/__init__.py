@@ -8,6 +8,9 @@ from .operations import run_operation
 from .playback import inspect_playback
 from homeassistant.helpers import entity_registry as er
 from .button import Manager
+from .bridge import configure_bridge, disable_bridge
+from homeassistant.helpers.storage import Store
+from .command_gate import foreground_slot
 
 DOMAIN = "firetv_channel_manager"
 PLATFORMS = [Platform.BUTTON, Platform.SWITCH, Platform.NUMBER, Platform.SENSOR]
@@ -36,6 +39,31 @@ def _register_tune_service(hass):
 
     async def handle_playback(call):
         return await inspect_playback(get_manager(call))
+
+    async def handle_bridge(call):
+        manager = get_manager(call)
+        async with foreground_slot(manager):
+            result = await configure_bridge(manager, install=call.data.get('install', True))
+        restart = getattr(manager, 'restart_event_stream', None)
+        if restart:
+            restart()
+        return result
+
+    async def handle_bridge_disable(call):
+        manager = get_manager(call)
+        async with foreground_slot(manager):
+            result = await disable_bridge(manager)
+        restart = getattr(manager, 'restart_event_stream', None)
+        if restart:
+            restart()
+        return result
+
+    hass.services.async_register(DOMAIN, 'bridge_setup', handle_bridge,
+        schema=vol.Schema({vol.Optional('host'): str, vol.Optional('entity_id'): str,
+                           vol.Optional('install', default=True): bool}), supports_response=SupportsResponse.OPTIONAL)
+    hass.services.async_register(DOMAIN, 'bridge_disable', handle_bridge_disable,
+        schema=vol.Schema({vol.Optional('host'): str, vol.Optional('entity_id'): str}),
+        supports_response=SupportsResponse.OPTIONAL)
 
     async def handle_cancel(call):
         await run_operation(get_manager(call), "cancel")
@@ -80,7 +108,12 @@ async def async_setup_entry(hass, entry):
     for item in er.async_entries_for_config_entry(registry, entry.entry_id):
         if item.platform == DOMAIN and item.unique_id in obsolete:
             registry.async_remove(item.entity_id)
-    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = Manager(hass, entry)
+    manager = Manager(hass, entry)
+    manager.bridge_store = Store(hass, 1, DOMAIN + '.' + entry.entry_id + '.bridge', private=True)
+    saved_bridge = await manager.bridge_store.async_load() or {}
+    if manager.transport is not None:
+        manager.transport.bridge_secret = saved_bridge.get('secret')
+    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = manager
     try:
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     except Exception:
@@ -107,7 +140,7 @@ async def async_unload_entry(hass, entry):
             hass.services.async_remove(DOMAIN, "tune_channel")
             hass.services.async_remove(DOMAIN, "inspect_channel_overview")
             hass.services.async_remove(DOMAIN, "inspect_playback")
-            for service in ("cancel_sync", "restore_original", "diagnose"):
+            for service in ("cancel_sync", "restore_original", "diagnose", "bridge_setup", "bridge_disable"):
                 hass.services.async_remove(DOMAIN, service)
         return True
     return False

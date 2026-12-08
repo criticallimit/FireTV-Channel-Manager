@@ -15,12 +15,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - run: gradle :bridge:assembleDebug --no-daemon
+      - run: cp bridge/build/outputs/apk/debug/bridge-debug.apk custom_components/firetv_channel_manager/smart_tv_bridge.apk
       - run: |
           python -m pip install 'adb-shell[async]==0.4.4' voluptuous
           python -m compileall -q custom_components
           python -m unittest discover -s tests -p test_tuning.py -v
           python -m unittest discover -s tests -p test_standalone.py -v
-          python -c 'import json; assert json.load(open("custom_components/firetv_channel_manager/manifest.json"))["version"] == "1.0.21"'
+          python -c 'import json; assert json.load(open("custom_components/firetv_channel_manager/manifest.json"))["version"] == "1.0.22"'
           python - <<'PY'
           import sys, types, runpy
           from collections import Counter
@@ -201,11 +210,11 @@ jobs:
           assert hashlib.sha256(image).hexdigest() == "c7477c8095913deffb7295d5f48b9a323ef944aeb282bee7607ab8071506414d"
           PY
           cd custom_components/firetv_channel_manager
-          zip -r ../../firetv_channel_manager.zip . -x '*/__pycache__/*' '__pycache__/*' '*.apk'
+          zip -r ../../firetv_channel_manager.zip . -x '*/__pycache__/*' '__pycache__/*'
       - run: |
-          if gh release view v1.0.21 --json assets --jq '.assets[].name' | grep -Fxq firetv_channel_manager.zip; then
+          if gh release view v1.0.22 --json assets --jq '.assets[].name' | grep -Fxq firetv_channel_manager.zip; then
             echo "Release already published"; exit 0
           fi
-          gh release create v1.0.21 firetv_channel_manager.zip --target "$GITHUB_SHA" --title "1.0.21" --latest --notes "Small bugfixes"
+          gh release create v1.0.22 firetv_channel_manager.zip --target "$GITHUB_SHA" --title "1.0.22" --latest --notes "Small bugfixes"
         env:
           GH_TOKEN: ${{ github.token }}
