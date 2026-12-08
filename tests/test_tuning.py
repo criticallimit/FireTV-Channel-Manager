@@ -641,3 +641,27 @@ class MaintenanceOperationTests(unittest.IsolatedAsyncioTestCase):
         for service in ("cancel_sync", "restore_original", "diagnose"):
             self.assertIn('"' + service + '"', init)
             self.assertIn(service + ":", (root / "services.yaml").read_text())
+
+
+class PlaybackProbeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_probe_is_read_only_and_validates_sections(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from fcm_test.playback import inspect_playback, parse_probe, COMMAND
+        raw = ("FCM_POWER\nmWakefulness=Awake\nFCM_ACTIVITY\n"
+               "com.amazon.tv.livetv/.TvChannelsPlayerActivity\nFCM_TUNER\n"
+               "inputId: com.vewd.core.tis/.SatelliteHbbTvInputService\n"
+               "FCM_MEDIA\nmetadata: unknown\nFCM_TUNE_EVENTS\n"
+               "StationTuner: Tune to ZDF HD\nFCM_END\n")
+        manager = types.SimpleNamespace(lock=asyncio.Lock(), command=AsyncMock(return_value=raw))
+        result = await inspect_playback(manager)
+        self.assertIn("ZDF HD", result["tune_events"])
+        self.assertIn("SatelliteHbbTvInputService", result["tuner"])
+        manager.command.assert_awaited_once_with(COMMAND)
+        for forbidden in ("input keyevent", "am start", "logcat -c", "content update"):
+            self.assertNotIn(forbidden, COMMAND)
+        with self.assertRaises(RuntimeError):
+            parse_probe(raw.replace("FCM_END", ""))
+        async with manager.lock:
+            with self.assertRaises(RuntimeError):
+                await inspect_playback(manager)

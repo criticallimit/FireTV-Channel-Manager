@@ -1,7 +1,7 @@
 {
   "domain": "firetv_channel_manager",
   "name": "Smart TV Manager for Amazon Fire TV",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "config_flow": true,
   "documentation": "https://github.com/criticallimit/FireTV-Channel-Manager",
   "issue_tracker": "https://github.com/criticallimit/FireTV-Channel-Manager/issues",

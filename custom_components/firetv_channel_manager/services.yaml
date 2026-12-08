@@ -82,3 +82,16 @@ diagnose:
           filter:
             - domain: media_player
               integration: androidtv
+
+inspect_playback:
+  name: Aktuellen TV-Sender diagnostizieren
+  description: Liest die aktive Wiedergabesitzung und relevante lokale Tunerinformationen aus. Keine Senderänderung.
+  fields:
+    host:
+      name: Fire-TV-IP (optional bei einem Gerät)
+      selector:
+        text:
+    entity_id:
+      name: Bisherige ADB-Entität (nur bei älterer Einrichtung)
+      selector:
+        text:

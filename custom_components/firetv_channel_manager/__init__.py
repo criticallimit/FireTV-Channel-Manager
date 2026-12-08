@@ -5,6 +5,7 @@ from homeassistant.exceptions import HomeAssistantError
 from .tuning import tune_channel
 from .inventory import inspect_channel_overview
 from .operations import run_operation
+from .playback import inspect_playback
 from homeassistant.helpers import entity_registry as er
 from .button import Manager
 
@@ -33,6 +34,9 @@ def _register_tune_service(hass):
     async def handle_overview(call):
         return await inspect_channel_overview(get_manager(call))
 
+    async def handle_playback(call):
+        return await inspect_playback(get_manager(call))
+
     async def handle_cancel(call):
         await run_operation(get_manager(call), "cancel")
 
@@ -57,6 +61,11 @@ def _register_tune_service(hass):
         schema=vol.Schema({vol.Required("channel_id"): vol.All(str, vol.Length(min=1, max=512)),
                            vol.Optional("entity_id"): str, vol.Optional("host"): str}),
         supports_response=SupportsResponse.OPTIONAL,
+    )
+    hass.services.async_register(
+        DOMAIN, "inspect_playback", handle_playback,
+        schema=vol.Schema({vol.Optional("entity_id"): str, vol.Optional("host"): str}),
+        supports_response=SupportsResponse.ONLY,
     )
     hass.services.async_register(
         DOMAIN, "inspect_channel_overview", handle_overview,
@@ -97,6 +106,7 @@ async def async_unload_entry(hass, entry):
         if not hass.data[DOMAIN]:
             hass.services.async_remove(DOMAIN, "tune_channel")
             hass.services.async_remove(DOMAIN, "inspect_channel_overview")
+            hass.services.async_remove(DOMAIN, "inspect_playback")
             for service in ("cancel_sync", "restore_original", "diagnose"):
                 hass.services.async_remove(DOMAIN, service)
         return True
