@@ -1,0 +1,16 @@
+name: Real Home Assistant coordinator test
+on:
+  push:
+    branches: ['test/epg-nonblocking-1.0.27']
+permissions:
+  contents: read
+jobs:
+  ha-coordinator:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - run: python -m pip install 'pytest-homeassistant==2026.11.0' 'adb-shell[async]==0.4.4'
+      - run: python -m pytest -p no:respx -o asyncio_mode=auto -o asyncio_default_fixture_loop_scope=function -o pythonpath=. tests/ha_coordinator_integration.py -v -s
