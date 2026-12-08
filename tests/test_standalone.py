@@ -78,6 +78,8 @@ class StandaloneTests(unittest.IsolatedAsyncioTestCase):
             None, rsa_keys=[], transport_timeout_s=5, auth_timeout_s=30, read_timeout_s=10)
         inspect.signature(AdbDeviceTcpAsync.shell).bind(
             None, "echo OK", transport_timeout_s=5, read_timeout_s=35, timeout_s=40)
+        inspect.signature(AdbDeviceTcpAsync.push).bind(
+            None, "/tmp/test.apk", "/data/local/tmp/test.apk", transport_timeout_s=10, read_timeout_s=20)
 
     async def test_new_setup_has_only_ip(self):
         flow = self.flow()

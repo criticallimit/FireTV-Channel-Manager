@@ -48,6 +48,7 @@ class PlaybackCoordinator(DataUpdateCoordinator):
         self._control_refresh_cancel = None
         self._control_generation = 0
         self._control_closed = False
+        self._stream_restart_task = None
         self._metadata_ready = False
         self._metadata_attempt_at = None
         self.reader = PlaybackReader(manager)
@@ -113,7 +114,19 @@ class PlaybackCoordinator(DataUpdateCoordinator):
 
     @callback
     def restart_event_stream(self):
+        if self._control_closed or (self._stream_restart_task is not None and not self._stream_restart_task.done()):
+            return
+        self._stream_restart_task = self.entry.async_create_background_task(
+            self.hass, self._restart_event_stream(), name=f"{DOMAIN}_{self.entry_id}_restart_stream")
+
+    async def _restart_event_stream(self):
+        task = self.monitor.task
         self.monitor.stop()
+        if task is not None:
+            await asyncio.gather(task, return_exceptions=True)
+        if self._control_closed:
+            return
+        self.monitor.retry_after = 0
         self.update_interval = SCAN_INTERVAL
         self.request_after_control(reconcile=True)
 
@@ -243,6 +256,11 @@ class PlaybackCoordinator(DataUpdateCoordinator):
 
     def _publish_position(self, report):
         self.manager.playback_report = report
+        auto_bridge = getattr(self.manager, "auto_bridge", None)
+        if auto_bridge is not None:
+            auto_bridge.observe(report)
+            self.reader.metrics["bridge_status"] = auto_bridge.status
+            self.reader.metrics["event_source"] = getattr(self.manager.transport, "event_source", None)
         power_callback = getattr(self.manager, "power_observed", None)
         if power_callback is not None:
             power_callback(report)

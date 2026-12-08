@@ -107,6 +107,7 @@ class DirectADB:
         self.signer = None
         self.lock = asyncio.Lock()
         self.bridge_secret = None
+        self.event_source = None
 
     async def _connect(self):
         if self.device is not None and self.device.available:
@@ -161,6 +162,7 @@ class DirectADB:
             try:
                 async for chunk in bridge_chunks(self.host, self.bridge_secret):
                     announced = True
+                    self.event_source = "bridge"
                     yield chunk
             except asyncio.CancelledError:
                 raise
@@ -171,8 +173,14 @@ class DirectADB:
             else:
                 if announced:
                     return
-        async for chunk in self._adb_event_chunks(command):
-            yield chunk
+            finally:
+                self.event_source = None
+        try:
+            async for chunk in self._adb_event_chunks(command):
+                self.event_source = "adb"
+                yield chunk
+        finally:
+            self.event_source = None
 
     async def install_bridge(self, apk):
         # Never uninstall an existing package to work around a signature mismatch.

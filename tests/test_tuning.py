@@ -1379,3 +1379,69 @@ class LifecycleEventTests(unittest.IsolatedAsyncioTestCase):
         subprocess.run(["sh", "-n"], input=EVENT_COMMAND, text=True, check=True)
         self.assertIn("-b events", EVENT_COMMAND)
         self.assertIn("power_screen_state:I", EVENT_COMMAND)
+
+
+class AutoBridgeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_only_awake_tv_and_no_duplicate_setup(self):
+        import asyncio
+        from fcm_test.bridge import AutomaticBridge
+        manager = types.SimpleNamespace(transport=types.SimpleNamespace(bridge_secret=None, event_source=None))
+        calls = []
+        async def run():
+            calls.append("setup")
+            await asyncio.sleep(0)
+        auto = AutomaticBridge(manager, asyncio.create_task, clock=lambda: 100)
+        auto.run = run
+        for status in ("off", "unavailable", "busy"):
+            auto.observe({"status": status})
+        self.assertIsNone(auto.task)
+        auto.observe({"status": "live_tv"})
+        first = auto.task
+        auto.observe({"status": "live_tv"})
+        self.assertIs(auto.task, first)
+        await first
+        self.assertEqual(calls, ["setup"])
+        auto.observe({"status": "live_tv"})
+        self.assertIs(auto.task, first)
+        auto.set_disabled(True)
+        auto.observe({"status": "off"})
+        auto.observe({"status": "live_tv"})
+        self.assertIs(auto.task, first)
+        auto.close()
+
+    async def test_saved_pairing_wait_and_healthy_bridge_no_commands(self):
+        import asyncio
+        from fcm_test.bridge import AutomaticBridge
+        manager = types.SimpleNamespace(transport=types.SimpleNamespace(bridge_secret="a"*64, event_source=None))
+        now = [100]
+        auto = AutomaticBridge(manager, asyncio.create_task, clock=lambda: now[0])
+        calls = []
+        async def run():
+            calls.append("setup")
+        auto.run = run
+        auto.observe({"status": "live_tv"})
+        self.assertIsNone(auto.task)
+        now[0] = 200
+        manager.transport.event_source = "bridge"
+        auto.observe({"status": "live_tv"})
+        self.assertIsNone(auto.task)
+        self.assertEqual(auto.status, "connected")
+        manager.transport.event_source = "adb"
+        auto.observe({"status": "live_tv"})
+        await auto.task
+        self.assertEqual(calls, ["setup"])
+        auto.close()
+
+    async def test_existing_package_is_not_reinstalled(self):
+        from unittest.mock import AsyncMock, patch
+        from fcm_test.bridge import configure_bridge
+        transport = types.SimpleNamespace(host="192.168.1.20", bridge_secret="a"*64,
+            command=AsyncMock(side_effect=["package:/data/app/base.apk", "", "Broadcast completed: result=1"]),
+            install_bridge=AsyncMock())
+        manager = types.SimpleNamespace(transport=transport, bridge_store=types.SimpleNamespace(async_save=AsyncMock()))
+        async def chunks(host, secret):
+            yield b"FCM_STREAM_READY\\n"
+        with patch("fcm_test.bridge.bridge_chunks", chunks):
+            await configure_bridge(manager, install=True)
+        transport.install_bridge.assert_not_awaited()
+        manager.bridge_store.async_save.assert_awaited_once_with({"secret": "a"*64, "disabled": False})

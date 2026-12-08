@@ -5,12 +5,16 @@ import hashlib
 import hmac
 from pathlib import Path
 import secrets
+import logging
+from time import monotonic
 
 from homeassistant.exceptions import HomeAssistantError
 
 PORT = 18746
 PACKAGE = "de.criticallimit.firetvbridge"
 RECEIVER = PACKAGE + "/.SetupReceiver"
+_LOGGER = logging.getLogger(__name__)
+ACTIVE = {"live_tv", "unknown_channel", "not_live_tv", "not_broadcast"}
 
 
 async def bridge_chunks(host, secret):
@@ -47,23 +51,25 @@ async def bridge_chunks(host, secret):
             pass
 
 
-async def configure_bridge(manager, install=False):
+async def configure_bridge(manager, install=False, *, peer=None):
     transport = manager.transport
     if transport is None:
         raise HomeAssistantError("Direkte ADB-Verbindung erforderlich.")
-    if install:
+    command_transport = peer or transport
+    result = await command_transport.command("pm path " + PACKAGE)
+    if "package:" not in result and install:
         apk = Path(__file__).with_name("smart_tv_bridge.apk")
         if not await manager.hass.async_add_executor_job(apk.is_file):
             raise HomeAssistantError("Bridge-APK fehlt in dieser Installation.")
-        await transport.install_bridge(apk)
-    result = await manager.command("pm path " + PACKAGE)
+        await command_transport.install_bridge(apk)
+        result = await command_transport.command("pm path " + PACKAGE)
     if "package:" not in result:
         raise HomeAssistantError("Bridge-App nicht installiert.")
     # READ_LOGS is a development permission on supported older Fire OS versions.
     # An OS refusal is not bypassed; existing ADB monitoring remains enabled.
-    await manager.command("pm grant " + PACKAGE + " android.permission.READ_LOGS")
+    await command_transport.command("pm grant " + PACKAGE + " android.permission.READ_LOGS")
     secret = transport.bridge_secret or secrets.token_hex(32)
-    result = await manager.command("am broadcast --include-stopped-packages -n " + RECEIVER
+    result = await command_transport.command("am broadcast --include-stopped-packages -n " + RECEIVER
                                    + " -a " + PACKAGE + ".CONFIGURE --es secret " + secret)
     if "result=1" not in result:
         raise HomeAssistantError("Bridge-Konfiguration vom Fernseher nicht bestätigt.")
@@ -80,7 +86,7 @@ async def configure_bridge(manager, install=False):
             if attempt == 2:
                 raise HomeAssistantError("Bridge nicht erreichbar oder Fire OS verweigert Logzugriff. ADB bleibt aktiv.") from None
             await asyncio.sleep(1)
-    await manager.bridge_store.async_save({"secret": secret})
+    await manager.bridge_store.async_save({"secret": secret, "disabled": False})
     transport.bridge_secret = secret
     return {"bridge": "authenticated", "tuner_events": "not_yet_verified",
             "fallback": "ADB remains active until event evidence"}
@@ -90,10 +96,90 @@ async def disable_bridge(manager):
     transport = manager.transport
     if transport is not None:
         transport.bridge_secret = None
-    await manager.bridge_store.async_save({})
+    await manager.bridge_store.async_save({"disabled": True})
     if transport is not None:
         try:
             await manager.command("am broadcast -n " + RECEIVER + " -a " + PACKAGE + ".DISABLE")
         except HomeAssistantError:
             pass
     return {"bridge": "disabled", "fallback": "ADB"}
+
+
+class AutomaticBridge:
+    """Provision only after an observed awake TV, on an independent ADB peer."""
+    def __init__(self, manager, create_task, disabled=False, clock=monotonic):
+        self.manager = manager
+        self.create_task = create_task
+        self.disabled = disabled
+        self.clock = clock
+        self.task = None
+        self.closed = False
+        self.next_attempt = 0
+        self.failures = 0
+        self.previous = None
+        self.status = "disabled" if disabled else "waiting_for_tv"
+
+    def observe(self, report):
+        status = report.get("status")
+        waking = status in ACTIVE and self.previous in ("off", "unavailable")
+        self.previous = status
+        transport = self.manager.transport
+        if self.closed or self.disabled or transport is None or status not in ACTIVE:
+            return
+        if getattr(transport, "event_source", None) == "bridge":
+            self.status = "connected"
+            self.failures = 0
+            return
+        if self.task is not None and not self.task.done():
+            return
+        # A stored pairing gets time to reconnect naturally after HA startup.
+        if self.next_attempt == 0 and transport.bridge_secret:
+            self.next_attempt = self.clock() + 90
+            return
+        if self.clock() < self.next_attempt and not waking:
+            return
+        self.next_attempt = self.clock() + 300
+        self.task = self.create_task(self.run())
+
+    async def run(self):
+        from .transport import DirectADB
+        transport = self.manager.transport
+        self.status = "configuring"
+        peer = DirectADB(self.manager.hass, transport.host, transport.mac)
+        peer.signer = transport.signer
+        try:
+            async with self.manager.bridge_lock:
+                if self.closed or self.disabled or self.previous not in ACTIVE:
+                    return
+                if getattr(transport, "event_source", None) == "bridge":
+                    self.status = "connected"
+                    return
+                # Never turn the TV on and never send a remote key.
+                await configure_bridge(self.manager, install=True, peer=peer)
+                self.status = "paired"
+                self.failures = 0
+                self.next_attempt = self.clock() + 300
+                restart = getattr(self.manager, "restart_event_stream", None)
+                if restart is not None:
+                    restart()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.status = "fallback_adb"
+            self.failures += 1
+            self.next_attempt = self.clock() + min(3600, 300 * 2 ** min(self.failures - 1, 4))
+            _LOGGER.debug("Automatic TV bridge unavailable (%s); ADB remains active", type(exc).__name__)
+        finally:
+            await peer.close()
+
+    def set_disabled(self, disabled):
+        self.disabled = disabled
+        self.status = "disabled" if disabled else "waiting_for_tv"
+        self.next_attempt = 0
+        if disabled and self.task is not None and not self.task.done():
+            self.task.cancel()
+
+    def close(self):
+        self.closed = True
+        if self.task is not None and not self.task.done():
+            self.task.cancel()

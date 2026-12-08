@@ -1,3 +1,4 @@
+import asyncio
 import voluptuous as vol
 from homeassistant.const import Platform
 from homeassistant.core import SupportsResponse
@@ -8,9 +9,8 @@ from .operations import run_operation
 from .playback import inspect_playback
 from homeassistant.helpers import entity_registry as er
 from .button import Manager
-from .bridge import configure_bridge, disable_bridge
+from .bridge import configure_bridge, disable_bridge, AutomaticBridge
 from homeassistant.helpers.storage import Store
-from .command_gate import foreground_slot
 
 DOMAIN = "firetv_channel_manager"
 PLATFORMS = [Platform.BUTTON, Platform.SWITCH, Platform.NUMBER, Platform.SENSOR]
@@ -42,8 +42,9 @@ def _register_tune_service(hass):
 
     async def handle_bridge(call):
         manager = get_manager(call)
-        async with foreground_slot(manager):
+        async with manager.bridge_lock:
             result = await configure_bridge(manager, install=call.data.get('install', True))
+            manager.auto_bridge.set_disabled(False)
         restart = getattr(manager, 'restart_event_stream', None)
         if restart:
             restart()
@@ -51,7 +52,8 @@ def _register_tune_service(hass):
 
     async def handle_bridge_disable(call):
         manager = get_manager(call)
-        async with foreground_slot(manager):
+        manager.auto_bridge.set_disabled(True)
+        async with manager.bridge_lock:
             result = await disable_bridge(manager)
         restart = getattr(manager, 'restart_event_stream', None)
         if restart:
@@ -111,15 +113,21 @@ async def async_setup_entry(hass, entry):
     manager = Manager(hass, entry)
     manager.bridge_store = Store(hass, 1, DOMAIN + '.' + entry.entry_id + '.bridge', private=True)
     saved_bridge = await manager.bridge_store.async_load() or {}
-    if manager.transport is not None:
+    manager.bridge_lock = asyncio.Lock()
+    if manager.transport is not None and not saved_bridge.get('disabled'):
         manager.transport.bridge_secret = saved_bridge.get('secret')
+    manager.auto_bridge = AutomaticBridge(manager, lambda coro: entry.async_create_background_task(
+        hass, coro, name=f"{DOMAIN}_{entry.entry_id}_bridge_setup"), disabled=bool(saved_bridge.get('disabled')))
+    entry.async_on_unload(manager.auto_bridge.close)
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = manager
     try:
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     except Exception:
         manager = hass.data[DOMAIN].pop(entry.entry_id, None)
-        if manager and manager.transport is not None:
-            await manager.transport.close()
+        if manager:
+            manager.auto_bridge.close()
+            if manager.transport is not None:
+                await manager.transport.close()
         raise
     # Remove only the replaced text/select control, not other user entities.
     for item in er.async_entries_for_config_entry(registry, entry.entry_id):

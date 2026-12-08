@@ -98,7 +98,7 @@ inspect_playback:
 
 bridge_setup:
   name: Smart TV Bridge einrichten (experimentell)
-  description: Installiert und koppelt die lokale APK; überprüft den verschlüsselten Kanal. ADB-Sicherheitsabfragen bleiben aktiv.
+  description: Optionale manuelle Reparatur; die Bridge wird normalerweise automatisch installiert und gekoppelt. ADB-Sicherheitsabfragen bleiben aktiv.
   fields:
     host:
       selector:
