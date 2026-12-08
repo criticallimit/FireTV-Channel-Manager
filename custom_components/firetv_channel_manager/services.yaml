@@ -14,3 +14,15 @@ tune_channel:
           filter:
             - domain: media_player
               integration: androidtv
+
+discover_sources:
+  name: TV-Empfangsquellen erkennen
+  description: Liest registrierte TV-Eingänge und Modellinformationen aus, ohne den Senderbestand zu ändern.
+  fields:
+    entity_id:
+      name: Fire TV (optional bei einem Gerät)
+      selector:
+        entity:
+          filter:
+            - domain: media_player
+              integration: androidtv

@@ -213,3 +213,54 @@ class CatalogueFastPathTests(unittest.IsolatedAsyncioTestCase):
         manager.hass.services.async_call.assert_not_awaited()
         manager.command.assert_awaited_once()
         self.assertIn("KEYCODE_2", manager.command.await_args.args[0])
+
+
+class SourceDiscoveryTests(unittest.IsolatedAsyncioTestCase):
+    def fixture(self):
+        return """FCM_DEVICE_BEGIN
+manufacturer=Xiaomi
+model=L75MB-FPEU
+android_release=9
+fire_os=
+build=test
+FCM_INPUTS_BEGIN
+  inputMap: inputId -> TvInputState
+    com.vewd.core.tis/.SatelliteHbbTvInputService: info: TvInputInfo{id=com.vewd.core.tis/.SatelliteHbbTvInputService, pkg=com.vewd.core.tis}; state: 0
+    com.vewd.core.tis/.CableHbbTvInputService: info: TvInputInfo{id=com.vewd.core.tis/.CableHbbTvInputService, pkg=com.vewd.core.tis}; state: 0
+    com.vewd.core.tis/.TerrestrialHbbTvInputService: info: TvInputInfo{id=com.vewd.core.tis/.TerrestrialHbbTvInputService, pkg=com.vewd.core.tis}; state: 0
+    com.mediatek.tis/.HdmiInputService/HW2: info: TvInputInfo{id=com.mediatek.tis/.HdmiInputService/HW2, pkg=com.mediatek.tis}; state: 1
+    de.exaring.waipu.firetv.live/example.TvInputService: info: TvInputInfo{id=de.exaring.waipu.firetv.live/example.TvInputService, pkg=de.exaring.waipu.firetv.live}; state: 0
+  packageSet:
+FCM_END"""
+
+    def test_registered_inputs_are_not_verified_channel_lists(self):
+        from fcm_test.sources import parse_discovery
+        result = parse_discovery(self.fixture())
+        self.assertEqual(result["device"]["model"], "L75MB-FPEU")
+        self.assertIsNone(result["device"]["fire_os"])
+        self.assertEqual({i["type"] for i in result["inputs"]},
+                         {"satellite", "cable", "terrestrial", "hdmi", "other"})
+        self.assertTrue(all(i["channel_count"] is None and i["import_export"] == "unverified"
+                            for i in result["inputs"]))
+        self.assertEqual(result["scope"], "registered_inputs_only")
+
+    def test_incomplete_or_empty_output_rejected(self):
+        from fcm_test.sources import parse_discovery
+        for raw in ("", self.fixture().replace("FCM_END", ""), "FCM_DEVICE_BEGIN\nFCM_INPUTS_BEGIN\nFCM_END"):
+            with self.assertRaises(RuntimeError):
+                parse_discovery(raw)
+
+    async def test_no_write_or_navigation(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from fcm_test.sources import discover_sources
+        manager = types.SimpleNamespace(lock=asyncio.Lock(), command=AsyncMock(return_value=self.fixture()))
+        self.assertEqual(len((await discover_sources(manager))["inputs"]), 5)
+        manager.command.assert_awaited_once()
+        cmd = manager.command.await_args.args[0]
+        for forbidden in ("input keyevent", "am start", "content insert", "content update", "content delete"):
+            self.assertNotIn(forbidden, cmd)
+        async with manager.lock:
+            with self.assertRaises(RuntimeError):
+                await discover_sources(manager)
+        manager.command.assert_awaited_once()

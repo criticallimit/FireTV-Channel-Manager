@@ -3,6 +3,7 @@ from homeassistant.const import Platform
 from homeassistant.core import SupportsResponse
 from homeassistant.exceptions import HomeAssistantError
 from .tuning import tune_channel
+from .sources import discover_sources
 from homeassistant.helpers import entity_registry as er
 from .button import Manager
 
@@ -13,20 +14,31 @@ def _register_tune_service(hass):
     if hass.services.has_service(DOMAIN, "tune_channel"):
         return
 
-    async def handle_tune(call):
+    def get_manager(call):
         managers = list(hass.data.get(DOMAIN, {}).values())
         entity_id = call.data.get("entity_id")
         if entity_id:
             managers = [m for m in managers if m.entity == entity_id]
         if len(managers) != 1:
             raise HomeAssistantError("Fire TV nicht eindeutig konfiguriert.")
-        return await tune_channel(managers[0], call.data["channel_id"])
+        return managers[0]
+
+    async def handle_tune(call):
+        return await tune_channel(get_manager(call), call.data["channel_id"])
+
+    async def handle_discover(call):
+        return await discover_sources(get_manager(call))
 
     hass.services.async_register(
         DOMAIN, "tune_channel", handle_tune,
         schema=vol.Schema({vol.Required("channel_id"): vol.All(str, vol.Length(min=1, max=512)),
                            vol.Optional("entity_id"): str}),
         supports_response=SupportsResponse.OPTIONAL,
+    )
+    hass.services.async_register(
+        DOMAIN, "discover_sources", handle_discover,
+        schema=vol.Schema({vol.Optional("entity_id"): str}),
+        supports_response=SupportsResponse.ONLY,
     )
     
 
@@ -50,5 +62,6 @@ async def async_unload_entry(hass, entry):
         hass.data[DOMAIN].pop(entry.entry_id, None)
         if not hass.data[DOMAIN]:
             hass.services.async_remove(DOMAIN, "tune_channel")
+            hass.services.async_remove(DOMAIN, "discover_sources")
         return True
     return False
