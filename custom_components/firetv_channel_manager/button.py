@@ -10,7 +10,8 @@ from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.storage import Store
 from .guide_sync import prepare, stage, export_paths, read_verified, compare_exports, diagnose_saved
 from .controls import REMOTE_KEYS, press_remote_key
-from .inventory import read_broadcast_overview, require_verified_sync_groups, verify_broadcast_export
+from .inventory import (read_broadcast_overview, require_verified_sync_groups,
+                        verify_broadcast_export, configured_broadcast_groups, backup_broadcast_groups)
 import hashlib
 import base64
 
@@ -372,14 +373,41 @@ class Manager:
         self.notify(f"Frischer TV-Export: {fresh_path}\nSoll: {report['expected_count']} Sender; Ist: {report['actual_count']} Sender.\nDVB-Bestand identisch: {report['same_inventory']}; eindeutige Programmplätze: {report['unique_slots']}.\nAbweichende Plätze: {len(diffs)}.\n" + ("\n".join(diffs[:60]) if diffs else ("Reihenfolge verifiziert." if report["verified"] else "Bestand nicht verifiziert.")) + ("\nWeitere Abweichungen lokal gespeichert." if len(diffs)>60 else ""))
         return report
 
-    async def export_current(self):
-        before = await export_paths(self)
+    async def open_broadcast_group(self, group):
+        """Open only a freshly confirmed, configured native broadcast group."""
+        overview = await read_broadcast_overview(self)
+        matches = [g for g in configured_broadcast_groups(overview)
+                   if g["label"] == group["label"] and g["channel_count"] == group["channel_count"]]
+        if len(matches) != 1:
+            raise HomeAssistantError("Broadcast-Senderliste hat sich geändert.")
+        await self.select(group["label"])
+        for _ in range(5):
+            root = ET.fromstring(await self.xml())
+            names = [n.get("text") for n in root.iter("node")
+                     if n.get("resource-id") == "com.amazon.tv.livetv:id/station_list_editor_station_group_name"]
+            counts = [COUNT.fullmatch(n.get("text", "")) for n in root.iter("node")]
+            totals = {int(m.group(1)) for m in counts if m}
+            if names == [group["label"]] and totals == {group["channel_count"]}:
+                return
+            await asyncio.sleep(1)
+        raise HomeAssistantError("Native Broadcast-Senderliste nicht eindeutig erkannt.")
+
+    async def export_current(self, group=None):
+        generic = group is not None and group["label"] != "HD+"
+        before = await export_paths(self, all_broadcast=generic)
         self.notify("Aktuelle Senderliste wird exportiert. Fernseher bitte nicht bedienen.")
-        await self.open_hdplus()
+        if generic:
+            await self.open_broadcast_group(group)
+        else:
+            await self.open_hdplus()
         root = ET.fromstring(await self.xml())
         labels = {n.get("text", "") for n in root.iter("node")}
         if "Sender exportieren" not in labels:
             await self.key(82)
+        if generic:
+            root = ET.fromstring(await self.xml())
+            if not any(n.get("text") == "Sender exportieren" for n in root.iter("node")):
+                raise HomeAssistantError("Kein nativer Senderexport für " + group["label"] + " sichtbar.")
         await self.select("Sender exportieren")
         # Only confirm the known export dialog; never confirm an unknown screen.
         root = ET.fromstring(await self.xml())
@@ -392,7 +420,7 @@ class Manager:
         for _ in range(20):
             if self.cancel:
                 raise HomeAssistantError("Prüfung abgebrochen.")
-            fresh = await export_paths(self) - before
+            fresh = await export_paths(self, all_broadcast=generic) - before
             if len(fresh) > 1:
                 raise HomeAssistantError("Mehrere neue Exporte; Prüfung nicht eindeutig.")
             if fresh:
@@ -408,6 +436,14 @@ class Manager:
             raise HomeAssistantError("Fernseher zuerst einschalten (Wake-on-LAN bleibt separat).")
         self.notify("1/4 – Broadcast-Senderbestand prüfen und sichern.")
         overview = await read_broadcast_overview(self)
+        active = configured_broadcast_groups(overview)
+        if len(active) != 1 or active[0]["native_export"] != "verified_hdplus":
+            if original:
+                raise HomeAssistantError("Wiederherstellung für diese Broadcast-Listen noch nicht verifiziert. Keine Sender verändert.")
+            archive = await backup_broadcast_groups(self, overview)
+            count = sum(e["verified_count"] or 0 for e in archive["groups"])
+            raise HomeAssistantError(f"Broadcast-Sicherung: {count} von {archive['expected_count']} Sendern geprüft. "
+                                     "Import für diese Empfangsarten noch nicht verifiziert. Keine Sender verändert.")
         group = require_verified_sync_groups(overview)
         fresh_path, current = await self.export_current()
         verify_broadcast_export(group, current)

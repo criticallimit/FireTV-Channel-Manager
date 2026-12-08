@@ -296,7 +296,7 @@ async def stage(manager, original=False):
     manager.notify(f"{len(after)} Sender auf virtuellen Datenträger übertragen und per SHA-256 geprüft.\nDatei: {path}\n" + ("Originalsenderliste bereit." if original else f"TV Guide: {preview['matched']} von {preview['requested']} zugeordnet.") + "\nNoch nicht importiert. Die Senderreihenfolge am TV bleibt unverändert.")
 
 
-async def export_paths(manager):
+async def export_paths(manager, all_broadcast=False):
     volumes = await manager.command("sm list-volumes public")
     uuids = re.findall(r"(?m)^public:[0-9,]+\s+mounted\s+([A-Fa-f0-9]{4}-[A-Fa-f0-9]{4})\s*$", volumes)
     if len(uuids) != 1:
@@ -305,7 +305,8 @@ async def export_paths(manager):
     result = await manager.command("ls -1 " + shlex.quote(folder) + " && echo LIST_OK")
     if "LIST_OK" not in result.splitlines():
         raise HomeAssistantError("Datenträger konnte nicht gelesen werden.")
-    return {folder + "/" + n.strip() for n in result.splitlines() if re.fullmatch(r"HD\+_channel_order_\d{14}\.csv", n.strip())}
+    pattern = r"[^/\\\x00-\x1f]+\.csv" if all_broadcast else r"HD\+_channel_order_\d{14}\.csv"
+    return {folder + "/" + n.strip() for n in result.splitlines() if re.fullmatch(pattern, n.strip(), re.I if all_broadcast else 0)}
 
 async def read_verified(manager, path):
     q = shlex.quote(path)

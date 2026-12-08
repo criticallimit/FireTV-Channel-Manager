@@ -21,3 +21,13 @@ HD+ export must match the discovered group count and native record layout.
 For now synchronization only runs when HD+ is the sole configured group;
 never report a partial HD+ import as a complete broadcast synchronization.
 The existing stable HD+ release is unchanged. This branch is not released.
+
+## Native multi-group backup
+
+If a synchronization discovers additional configured broadcast groups, try
+only their explicit native Sender exportieren menu. Discover new CSV paths
+without guessing manufacturer prefixes. Preserve checksummed raw bytes in a
+single archive with group labels, expected counts and import capability.
+Unknown layouts remain diagnostic samples; incomplete archives never replace
+the complete original or legacy HD+ backup. Do not stage/import any group
+until non-HD+ native import behavior has been verified on hardware.

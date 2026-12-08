@@ -181,3 +181,45 @@ async def inspect_channel_overview(manager):
     async with manager.lock:
         manager.cancel = False
         return await read_broadcast_overview(manager)
+
+
+async def backup_broadcast_groups(manager, overview):
+    """Capture original manufacturer bytes per configured group in one HA archive.
+
+    A matching known CSV layout establishes inventory coverage, not import
+    compatibility. Unknown layouts are preserved as diagnostic samples.
+    Caller holds the lock. Never overwrite the first complete backup.
+    """
+    import base64
+    import hashlib
+    from datetime import datetime, timezone
+    active = configured_broadcast_groups(overview)
+    archive = {"created": datetime.now(timezone.utc).isoformat(),
+               "expected_count": overview["broadcast_count"], "groups": [],
+               "complete": False}
+    for group in active:
+        if manager.cancel:
+            raise HomeAssistantError("Sicherung abgebrochen.")
+        entry = {"label": group["label"], "expected_count": group["channel_count"],
+                 "verified_count": None, "import_verified": group["native_export"] == "verified_hdplus"}
+        archive["groups"].append(entry)
+        try:
+            path, raw = await manager.export_current(group=group)
+            entry.update(path=path, sha256=hashlib.sha256(raw).hexdigest(),
+                         base64=base64.b64encode(raw).decode("ascii"))
+            entry["verified_count"] = verify_broadcast_export(group, raw)
+        except HomeAssistantError as exc:
+            entry["error"] = str(exc)
+        archive["complete"] = (len(archive["groups"]) == len(active)
+                               and all(e["verified_count"] == e["expected_count"]
+                                       for e in archive["groups"]))
+        data = await manager.store.async_load() or {}
+        data["broadcast_latest_attempt"] = archive
+        if archive["complete"]:
+            data["broadcast_latest"] = archive
+            if not data.get("broadcast_original"):
+                data["broadcast_original"] = archive
+        await manager.store.async_save(data)
+        if manager.cancel:
+            raise HomeAssistantError("Sicherung abgebrochen.")
+    return archive

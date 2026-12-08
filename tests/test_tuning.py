@@ -300,3 +300,36 @@ class BroadcastOverviewTests(unittest.IsolatedAsyncioTestCase):
                         raw.replace(b",DAS1,1", b"")):
             with self.assertRaises(RuntimeError):
                 verify_broadcast_export(group, invalid)
+
+
+    async def test_native_archives_preserve_original_bytes_and_partial_attempts(self):
+        from fcm_test.inventory import backup_broadcast_groups, parse_channel_overview
+        from unittest.mock import AsyncMock
+        overview = parse_channel_overview(self.overview("2 Sender"))
+        overview["groups"][0]["channel_count"] = 1
+        overview["broadcast_count"] = 3
+        satellite = b",1,,a,ZDF HD,DAS1,1\n"
+        cable = b",1,,a,ZDF HD,CAB,1\n,2,,b,Das Erste HD,CAB,1\n"
+        data = {"native_original": {"legacy": True}}
+        async def save(value):
+            data.update(value)
+        manager = types.SimpleNamespace(cancel=False,
+            export_current=AsyncMock(side_effect=[("/storage/test/s.csv", satellite),
+                                                  ("/storage/test/c.csv", cable)]),
+            store=types.SimpleNamespace(async_load=AsyncMock(side_effect=lambda: dict(data)),
+                                        async_save=AsyncMock(side_effect=save)))
+        result = await backup_broadcast_groups(manager, overview)
+        self.assertTrue(result["complete"])
+        self.assertEqual(len(result["groups"]), 2)
+        self.assertEqual(base64.b64decode(result["groups"][1]["base64"]), cable)
+        self.assertFalse(result["groups"][1]["import_verified"])
+        self.assertTrue(data["native_original"]["legacy"])
+        original = data["broadcast_original"]
+        manager.export_current = AsyncMock(side_effect=[("/storage/test/s2.csv", satellite),
+                                                        ("/storage/test/c2.csv", b"unknown format")])
+        result = await backup_broadcast_groups(manager, overview)
+        self.assertFalse(result["complete"])
+        self.assertIsNone(result["groups"][1]["verified_count"])
+        self.assertEqual(base64.b64decode(result["groups"][1]["base64"]), b"unknown format")
+        self.assertEqual(data["broadcast_original"], original)
+        self.assertEqual(data["broadcast_latest"], original)
