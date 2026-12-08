@@ -174,10 +174,11 @@ class DirectADB:
                 pass
         for attempt in range(5):
             try:
-                response = await self.command("input keyevent 224 && echo SENT")
+                async with asyncio.timeout(12):
+                    response = await self.command("input keyevent 224 && echo SENT")
                 if "SENT" in response.splitlines():
                     return
-            except HomeAssistantError:
+            except (HomeAssistantError, TimeoutError):
                 pass
             if attempt < 4:
                 await asyncio.sleep(2)

@@ -8,6 +8,16 @@ from .transport import DirectADB, validated_host
 class ConfigFlow(config_entries.ConfigFlow, domain="firetv_channel_manager"):
     VERSION = 1
 
+    def _entry_host(self, entry):
+        host = entry.data.get("host")
+        if not host and entry.data.get("entity_id"):
+            registered = entity_registry.async_get(self.hass).async_get(entry.data["entity_id"])
+            if registered and registered.config_entry_id:
+                old = self.hass.config_entries.async_get_entry(registered.config_entry_id)
+                if old:
+                    host = old.data.get("host")
+        return host or ""
+
     async def _setup_ip(self, user_input, entry=None):
         errors = {}
         if user_input is not None:
@@ -16,8 +26,9 @@ class ConfigFlow(config_entries.ConfigFlow, domain="firetv_channel_manager"):
             except ValueError:
                 errors["host"] = "invalid_ip"
             else:
-                if any(e.entry_id != (entry.entry_id if entry else None) and
-                       e.data.get("host") == host for e in self._async_current_entries()):
+                others = [e for e in self._async_current_entries()
+                          if entry is None or e.entry_id != entry.entry_id]
+                if any(self._entry_host(e) == host for e in others):
                     return self.async_abort(reason="already_configured")
                 transport = DirectADB(self.hass, host)
                 try:
@@ -27,20 +38,27 @@ class ConfigFlow(config_entries.ConfigFlow, domain="firetv_channel_manager"):
                 finally:
                     await transport.close()
                 if not errors:
+                    mac = info.get("mac")
+                    if mac and any(e.data.get("mac") == mac for e in others):
+                        return self.async_abort(reason="already_configured")
                     if entry is not None:
-                        return self.async_update_reload_and_abort(entry, data=info)
-                    await self.async_set_unique_id("ip:" + host)
-                    self._abort_if_unique_id_configured()
-                    return self.async_create_entry(title="Fire TV Channel Manager", data=info)
+                        old_mac = entry.data.get("mac")
+                        old_host = self._entry_host(entry)
+                        if old_mac and mac and mac != old_mac:
+                            errors["base"] = "different_device"
+                        elif old_host and host != old_host and not (old_mac and mac == old_mac):
+                            errors["base"] = "different_device"
+                        else:
+                            if old_mac and not mac:
+                                info["mac"] = old_mac
+                            return self.async_update_reload_and_abort(entry, data=info)
+                    else:
+                        await self.async_set_unique_id("mac:" + mac if mac else "ip:" + host)
+                        self._abort_if_unique_id_configured()
+                        return self.async_create_entry(title="Fire TV Channel Manager", data=info)
         default = (user_input or {}).get("host", "")
         if entry is not None and not default:
-            default = entry.data.get("host", "")
-            if not default and entry.data.get("entity_id"):
-                registered = entity_registry.async_get(self.hass).async_get(entry.data["entity_id"])
-                if registered and registered.config_entry_id:
-                    old = self.hass.config_entries.async_get_entry(registered.config_entry_id)
-                    if old:
-                        default = old.data.get("host", "")
+            default = self._entry_host(entry)
         return self.async_show_form(
             step_id="reconfigure" if entry else "user",
             data_schema=vol.Schema({vol.Required("host", default=default): str}),

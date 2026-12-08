@@ -1,0 +1,129 @@
+"""Library and configuration-flow contracts, without a physical television."""
+import inspect
+import sys
+import tempfile
+import types
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import voluptuous as vol
+from adb_shell.adb_device_async import AdbDeviceTcpAsync
+
+pkg = types.ModuleType("fcm_standalone")
+pkg.__path__ = [str(Path(__file__).resolve().parents[1] / "custom_components/firetv_channel_manager")]
+sys.modules[pkg.__name__] = pkg
+ha = types.ModuleType("homeassistant")
+ha_exc = types.ModuleType("homeassistant.exceptions")
+ha_exc.HomeAssistantError = RuntimeError
+sys.modules["homeassistant"] = ha
+sys.modules["homeassistant.exceptions"] = ha_exc
+
+
+class Flow:
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__()
+
+    def _async_current_entries(self):
+        return self.entries
+
+    def async_show_form(self, **kwargs):
+        return {"type": "form", **kwargs}
+
+    def async_abort(self, **kwargs):
+        return {"type": "abort", **kwargs}
+
+    async def async_set_unique_id(self, value):
+        self.unique_id = value
+
+    def _abort_if_unique_id_configured(self):
+        pass
+
+    def async_create_entry(self, **kwargs):
+        return {"type": "create", **kwargs}
+
+    def async_update_reload_and_abort(self, entry, *, data):
+        return {"type": "updated", "entry_id": entry.entry_id, "data": data}
+
+
+ha_config = types.ModuleType("homeassistant.config_entries")
+ha_config.ConfigFlow = Flow
+ha_helpers = types.ModuleType("homeassistant.helpers")
+ha_helpers.entity_registry = types.SimpleNamespace(async_get=lambda hass: hass.registry)
+ha.config_entries = ha_config
+sys.modules["homeassistant.config_entries"] = ha_config
+sys.modules["homeassistant.helpers"] = ha_helpers
+
+from fcm_standalone.config_flow import ConfigFlow
+from fcm_standalone.transport import DirectADB, load_signer
+
+
+class StandaloneTests(unittest.IsolatedAsyncioTestCase):
+    def flow(self):
+        flow = ConfigFlow()
+        flow.entries = []
+        flow.hass = types.SimpleNamespace(
+            registry=types.SimpleNamespace(async_get=lambda _: types.SimpleNamespace(config_entry_id="old-adb")),
+            config_entries=types.SimpleNamespace(async_get_entry=lambda _: types.SimpleNamespace(data={"host": "192.168.1.20"})))
+        return flow
+
+    async def test_real_library_key_generation_and_api(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            signer = load_signer(tmp)
+            public = signer.GetPublicKey()
+            self.assertTrue(public)
+            self.assertEqual(load_signer(tmp).GetPublicKey(), public)
+            self.assertEqual(Path(tmp, "adbkey").stat().st_mode & 0o777, 0o600)
+        inspect.signature(AdbDeviceTcpAsync.connect).bind(
+            None, rsa_keys=[], transport_timeout_s=5, auth_timeout_s=30, read_timeout_s=10)
+        inspect.signature(AdbDeviceTcpAsync.shell).bind(
+            None, "echo OK", transport_timeout_s=5, read_timeout_s=35, timeout_s=40)
+
+    async def test_new_setup_has_only_ip(self):
+        flow = self.flow()
+        form = await flow.async_step_user()
+        self.assertEqual(list(form["data_schema"].schema)[0].schema, "host")
+        info = {"host": "192.168.1.20", "model": "Fire TV", "mac": "02:11:22:33:44:55"}
+        with patch("fcm_standalone.config_flow.DirectADB") as adb:
+            adb.return_value.discover = AsyncMock(return_value=info)
+            adb.return_value.close = AsyncMock()
+            result = await flow.async_step_user({"host": info["host"]})
+            self.assertEqual(result["data"], info)
+            self.assertEqual(flow.unique_id, "mac:" + info["mac"])
+            adb.return_value.close.assert_awaited_once()
+
+    async def test_reconfigure_preserves_entry_id_and_blocks_different_device(self):
+        flow = self.flow()
+        old = types.SimpleNamespace(entry_id="preserved", data={"entity_id": "media_player.old"})
+        flow.entries = [old]
+        form = await flow._setup_ip(None, old)
+        self.assertEqual(form["data_schema"]({})["host"], "192.168.1.20")
+        info = {"host": "192.168.1.20", "model": "Fire TV", "mac": "02:11:22:33:44:55"}
+        with patch("fcm_standalone.config_flow.DirectADB") as adb:
+            adb.return_value.discover = AsyncMock(return_value=info)
+            adb.return_value.close = AsyncMock()
+            result = await flow._setup_ip({"host": info["host"]}, old)
+            self.assertEqual(result["entry_id"], "preserved")
+            self.assertNotIn("entity_id", result["data"])
+            bad = await flow._setup_ip({"host": "192.168.1.99"}, old)
+            self.assertEqual(bad["errors"]["base"], "different_device")
+        duplicate = await flow.async_step_user({"host": "192.168.1.20"})
+        self.assertEqual(duplicate["reason"], "already_configured")
+
+    async def test_authorization_failure_does_not_create_entry(self):
+        flow = self.flow()
+        with patch("fcm_standalone.config_flow.DirectADB") as adb:
+            adb.return_value.discover = AsyncMock(side_effect=RuntimeError("unauthorized"))
+            adb.return_value.close = AsyncMock()
+            result = await flow.async_step_user({"host": "192.168.1.20"})
+            self.assertEqual(result["errors"]["base"], "cannot_connect")
+            adb.return_value.close.assert_awaited_once()
+
+    async def test_wake_packet_and_retry_without_ha_services(self):
+        hass = types.SimpleNamespace(async_add_executor_job=AsyncMock())
+        transport = DirectADB(hass, "192.168.1.20", "02:11:22:33:44:55")
+        transport.command = AsyncMock(side_effect=[RuntimeError("offline"), "SENT"])
+        with patch("fcm_standalone.transport.asyncio.sleep", new_callable=AsyncMock):
+            await transport.wake()
+        self.assertEqual(transport.command.await_count, 2)
+        hass.async_add_executor_job.assert_awaited_once()

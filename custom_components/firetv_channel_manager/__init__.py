@@ -16,6 +16,9 @@ def _register_tune_service(hass):
 
     def get_manager(call):
         managers = list(hass.data.get(DOMAIN, {}).values())
+        host = call.data.get("host")
+        if host:
+            managers = [m for m in managers if m.host == host]
         entity_id = call.data.get("entity_id")
         if entity_id:
             managers = [m for m in managers if m.entity == entity_id]
@@ -32,12 +35,12 @@ def _register_tune_service(hass):
     hass.services.async_register(
         DOMAIN, "tune_channel", handle_tune,
         schema=vol.Schema({vol.Required("channel_id"): vol.All(str, vol.Length(min=1, max=512)),
-                           vol.Optional("entity_id"): str}),
+                           vol.Optional("entity_id"): str, vol.Optional("host"): str}),
         supports_response=SupportsResponse.OPTIONAL,
     )
     hass.services.async_register(
         DOMAIN, "inspect_channel_overview", handle_overview,
-        schema=vol.Schema({vol.Optional("entity_id"): str}),
+        schema=vol.Schema({vol.Optional("entity_id"): str, vol.Optional("host"): str}),
         supports_response=SupportsResponse.ONLY,
     )
     

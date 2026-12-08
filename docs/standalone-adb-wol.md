@@ -15,3 +15,13 @@ Do not delete the user's existing HA integrations automatically. Power status
 is sampled on setup and explicit power actions only; external changes are
 not tracked in direct mode without polling. A missing MAC prevents WOL,
 but ADB wake may work if the TV remains reachable. No beta release yet.
+
+## Library/API and migration validation
+
+HA Android Debug Bridge's current manifest pins adb-shell[async]==0.4.4,
+matching our dependency. Check the real library's key generation and async
+API in CI, not only mocked shell calls. Reconfigure uses HA's supported
+async_update_reload_and_abort(data=...) API and keeps the entry ID.
+Do not reassign existing backups to a different known MAC or unconfirmed
+IP change. Existing ADB entity references remain usable for legacy entries;
+optional host selector identifies standalone devices for service calls.

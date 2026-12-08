@@ -1,14 +1,18 @@
 tune_channel:
   name: TV-Sender einstellen
-  description: Stellt einen persönlichen TV-Guide-Sender über die verifizierte HD+-Liste ein.
+  description: Stellt einen persönlichen TV-Guide-Sender über die geprüfte Broadcast-Senderliste ein.
   fields:
     channel_id:
       name: TV-Guide-Sender-ID
       required: true
       selector:
         text:
+    host:
+      name: Fire-TV-IP (optional bei einem Gerät)
+      selector:
+        text:
     entity_id:
-      name: Fire TV (optional bei einem Gerät)
+      name: Bisherige ADB-Entität (nur bei älterer Einrichtung)
       selector:
         entity:
           filter:
@@ -19,8 +23,12 @@ inspect_channel_overview:
   name: Senderbestand diagnostizieren
   description: Liest ausschließlich die eingerichteten Broadcast-Senderlisten (Satellit, Kabel, Antenne). Verändert keine Sender.
   fields:
+    host:
+      name: Fire-TV-IP (optional bei einem Gerät)
+      selector:
+        text:
     entity_id:
-      name: Fire TV (optional bei einem Gerät)
+      name: Bisherige ADB-Entität (nur bei älterer Einrichtung)
       selector:
         entity:
           filter:
