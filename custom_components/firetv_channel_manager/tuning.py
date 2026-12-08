@@ -4,6 +4,7 @@ import csv
 import hashlib
 import io
 import re
+from time import monotonic
 
 from homeassistant.exceptions import HomeAssistantError
 from .guide_sync import build_preview
@@ -69,16 +70,64 @@ def numeric_command(number):
     return "; sleep 0.15; ".join("input keyevent KEYCODE_" + digit for digit in str(number))
 
 
+def guide_context(manager):
+    """Use HA config-entry settings, not the expensive catalogue action."""
+    entries = [entry for entry in manager.hass.config_entries.async_entries("tv_guide")
+               if getattr(entry.state, "value", entry.state) == "loaded"]
+    if len(entries) != 1:
+        return None, None
+    entry = entries[0]
+    country = entry.options.get("country", entry.data.get("country"))
+    return entry.entry_id, country
+
+
+async def guide_channel_for_tuning(manager, data, channel_id):
+    """Resolve synchronized personal IDs locally, cache remaining catalogue IDs."""
+    entry_id, country = guide_context(manager)
+    if entry_id is None:
+        raise HomeAssistantError("TV Guide nicht eindeutig eingerichtet.")
+    # The saved order contains canonical IDs and names from the last sync.
+    # A raw main-channel ID is scoped to the currently configured country.
+    saved = data.get("guide_order") or []
+    if ":" in channel_id or country is not None:
+        try:
+            return resolve_guide_id({"country": country, "channels": saved}, channel_id)
+        except HomeAssistantError:
+            pass
+
+    # Main channels that have never been synchronized are still selectable.
+    # Cache only the small ID/name projection, never programmes or logos.
+    # Scope the cache to the current entry and country.
+    now = monotonic()
+    key = (entry_id, country)
+    cached = getattr(manager, "_tuning_catalogue", None)
+    if cached and cached[0] == key and now < cached[1]:
+        try:
+            return resolve_guide_id(cached[2], channel_id)
+        except HomeAssistantError:
+            pass
+    payload = await manager.hass.services.async_call(
+        "tv_guide", "get_personal_channels", {}, blocking=True, return_response=True
+    )
+    slim = {
+        "country": payload.get("country"),
+        "countries": payload.get("countries", []),
+        "channels": [{"id": item["id"], "name": item["name"]}
+                     for item in payload.get("channels", [])
+                     if isinstance(item, dict) and isinstance(item.get("id"), str)
+                     and isinstance(item.get("name"), str)],
+    }
+    manager._tuning_catalogue = (key, monotonic() + 300, slim)
+    return resolve_guide_id(slim, channel_id)
+
+
 async def tune_channel(manager, channel_id):
     if manager.lock.locked():
         raise HomeAssistantError("Senderverwaltung läuft bereits.")
     async with manager.lock:
         manager.cancel = False
         data = await manager.store.async_load() or {}
-        payload = await manager.hass.services.async_call(
-            "tv_guide", "get_personal_channels", {}, blocking=True, return_response=True
-        )
-        guide_channel = resolve_guide_id(payload, channel_id)
+        guide_channel = await guide_channel_for_tuning(manager, data, channel_id)
         number, name = resolve_channel(data, guide_channel)
         return await tune_verified(manager, number, name, channel_id)
 

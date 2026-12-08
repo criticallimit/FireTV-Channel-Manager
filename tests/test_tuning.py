@@ -165,3 +165,51 @@ class FastTuningTests(unittest.IsolatedAsyncioTestCase):
     def test_multiple_digits(self):
         from fcm_test.tuning import fast_tune_command
         self.assertIn("KEYCODE_1 && sleep 0.15 && input keyevent KEYCODE_2", fast_tune_command(12))
+
+
+class CatalogueFastPathTests(unittest.IsolatedAsyncioTestCase):
+    def manager(self):
+        from unittest.mock import AsyncMock
+        entry = types.SimpleNamespace(entry_id="guide", state="loaded", options={"country": "de"}, data={})
+        services = types.SimpleNamespace(async_call=AsyncMock(return_value={
+            "country": "de", "channels": [{"id": "de:zdf", "name": "ZDF"},
+                                         {"id": "de:ard", "name": "Das Erste"},
+                                         {"id": "at:ard", "name": "Other ARD"}]}))
+        return types.SimpleNamespace(hass=types.SimpleNamespace(
+            config_entries=types.SimpleNamespace(async_entries=lambda _: [entry]),
+            services=services)), entry
+
+    async def test_saved_personal_and_main_ids_need_no_catalogue(self):
+        from fcm_test.tuning import guide_channel_for_tuning
+        manager, _ = self.manager()
+        data = {"guide_order": [{"id": "de:zdf", "name": "ZDF"}]}
+        for channel_id in ("zdf", "de:zdf"):
+            self.assertEqual((await guide_channel_for_tuning(manager, data, channel_id))["name"], "ZDF")
+        manager.hass.services.async_call.assert_not_awaited()
+
+    async def test_missing_personal_channel_uses_cached_catalogue(self):
+        from fcm_test.tuning import guide_channel_for_tuning
+        manager, entry = self.manager()
+        for channel_id in ("ard", "de:zdf", "de:ard"):
+            self.assertIn((await guide_channel_for_tuning(manager, {}, channel_id))["name"], ("Das Erste", "ZDF"))
+        manager.hass.services.async_call.assert_awaited_once()
+        entry.options["country"] = "at"
+        manager.hass.services.async_call.return_value["country"] = "at"
+        self.assertEqual((await guide_channel_for_tuning(manager, {}, "ard"))["name"], "Other ARD")
+        self.assertEqual(manager.hass.services.async_call.await_count, 2)
+
+    async def test_full_tune_avoids_catalogue_and_uses_verified_slot(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from fcm_test.tuning import tune_channel
+        manager, _ = self.manager()
+        data = TuningTests().data()
+        data["guide_order"] = [{"id": "de:zdf", "name": "ZDF"}]
+        manager.store = types.SimpleNamespace(async_load=AsyncMock(return_value=data))
+        manager.lock = asyncio.Lock()
+        manager.command = AsyncMock(return_value="SENT")
+        result = await tune_channel(manager, "zdf")
+        self.assertEqual(result["number"], 2)
+        manager.hass.services.async_call.assert_not_awaited()
+        manager.command.assert_awaited_once()
+        self.assertIn("KEYCODE_2", manager.command.await_args.args[0])
