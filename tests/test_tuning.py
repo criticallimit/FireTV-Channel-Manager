@@ -1449,3 +1449,48 @@ class KissStatusPathTests(unittest.TestCase):
                       if isinstance(n, ast.AsyncFunctionDef) and n.name == "_async_update_data")
         awaited = [ast.unparse(n.value) for n in ast.walk(method) if isinstance(n, ast.Await)]
         self.assertEqual(awaited, ["self.reader.read()"])
+
+
+class RemoteTransitionDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
+    def test_actual_standby_shell_supplies_clock_without_tuner_or_logcat(self):
+        import subprocess
+        import os
+        import tempfile
+        from fcm_test.playback import CURRENT_COMMAND, parse_probe
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, script in {
+                "dumpsys": "#!/bin/sh\n[ \"$1\" = power ] || exit 1\nprintf '%s\\n' mWakefulness=Asleep\n",
+                "date": "#!/bin/sh\nprintf '%s\\n' 1796759210\n",
+                "logcat": "#!/bin/sh\necho BAD_LOGCAT >&2\nexit 1\n",
+                "pidof": "#!/bin/sh\necho BAD_PIDOF >&2\nexit 1\n",
+            }.items():
+                file = Path(tmp, name)
+                file.write_text(script)
+                file.chmod(0o755)
+            proc = subprocess.run(["sh", "-c", CURRENT_COMMAND], env={**os.environ,
+                "PATH": tmp + os.pathsep + os.environ["PATH"]}, capture_output=True, text=True, check=True)
+            result = parse_probe(proc.stdout)
+            self.assertEqual(result["media"], "1796759210")
+            self.assertEqual(result["tuner"], "")
+            self.assertEqual(result["tune_events"], "")
+            self.assertEqual(proc.stderr, "")
+
+    async def test_remote_transition_failure_stage_and_next_sample_recovery(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from fcm_test.playback import PlaybackReader
+        fixture = PlaybackReaderRecoveryTests()
+        native = NativeTunerEventTests()
+        manager = types.SimpleNamespace(lock=asyncio.Lock(),
+            command=AsyncMock(side_effect=[fixture.raw(fixture.sections(native.native())),
+                "FCM_POWER\nmWakefulness=Awake\n",
+                fixture.raw(fixture.sections(native.native("1796749253.555", "VOX HD", 91), clock="1796749254"))]),
+            store=types.SimpleNamespace(async_load=AsyncMock(return_value={}), async_save=AsyncMock()))
+        reader = PlaybackReader(manager)
+        self.assertEqual((await reader.read())["name"], "ZDF HD")
+        with self.assertRaises(RuntimeError):
+            await reader.read()
+        self.assertEqual(reader.metrics["last_failed_stage"], "snapshot_parser")
+        self.assertIn("unvollständig", reader.metrics["last_failed_error"])
+        self.assertEqual((await reader.read())["name"], "VOX HD")
+        self.assertEqual(manager.command.await_count, 3)

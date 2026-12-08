@@ -83,7 +83,8 @@ class PlaybackCoordinator(DataUpdateCoordinator):
             self.update_interval = timedelta(seconds=60)
             self._publish_position({"status": "unavailable"})
             self._schedule_programme_lookup({"status": "unavailable"})
-            raise UpdateFailed(str(exc)) from exc
+            stage = self.reader.metrics.get("last_failed_stage") or "coordinator"
+            raise UpdateFailed(f"{stage}: {exc}") from exc
 
     def _cached_programme(self, report):
         previous = self.data or {}
@@ -245,7 +246,12 @@ class CurrentBroadcast(CoordinatorEntity, SensorEntity):
     @property
     def extra_state_attributes(self):
         if not self.available:
-            return {"status": "busy" if (self.coordinator.data or {}).get("status") == "busy" and self.coordinator.last_update_success else "unavailable"}
+            attributes = {"status": "busy" if (self.coordinator.data or {}).get("status") == "busy" and self.coordinator.last_update_success else "unavailable"}
+            metrics = self.coordinator.reader.metrics
+            if metrics.get("last_failed_stage"):
+                attributes["last_failed_stage"] = metrics["last_failed_stage"]
+                attributes["last_failed_error"] = metrics["last_failed_error"]
+            return attributes
         # Preserve the existing name sensor's number/source attributes for TV Guide.
         return {key: value for key, value in self.coordinator.data.items() if key not in (self.field, "programme")}
 

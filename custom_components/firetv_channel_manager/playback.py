@@ -67,7 +67,7 @@ CURRENT_COMMAND = (
     "echo FCM_TUNER; if [ \"$L\" = 1 ]; then "
     "dumpsys tv_input | sed -n '/sessionStateMap:/,/mainSessionToken:/p' | "
     "grep -E 'SessionState@|inputId:|sessionId:|callingPid:|sessionToken:|mainSessionToken:|currentChannel(Name|Number|Uri):' | head -n 60; fi; "
-    "echo FCM_MEDIA; if [ \"$L\" = 1 ]; then date +%s; pidof com.amazon.tv.livetv; fi; "
+    "echo FCM_MEDIA; date +%s; if [ \"$L\" = 1 ]; then pidof com.amazon.tv.livetv; fi; "
     "echo FCM_TUNE_EVENTS; if [ \"$L\" = 1 ]; then "
     "logcat -d -v epoch 2>/dev/null | grep -E 'tvsdk_HbbTvTisSession.*onChannelChanged|StationTuner.*Tune to' | tail -n 80; fi; "
     "echo FCM_END"
@@ -361,7 +361,8 @@ class PlaybackReader:
         self.saved_record = None
         self.last_inactive_clock = None
         self.metrics = {"samples": 0, "full_history": 0, "skipped_busy": 0,
-                        "storage_writes": 0, "adb_seconds_total": 0.0}
+                        "storage_writes": 0, "adb_seconds_total": 0.0,
+                        "last_failed_stage": None, "last_failed_error": None}
         manager.playback_metrics = self.metrics
 
     async def read(self):
@@ -370,6 +371,7 @@ class PlaybackReader:
             if not acquired:
                 self.metrics["skipped_busy"] += 1
                 return {"name": None, "number": None, "status": "busy"}
+            stage = 'adb_snapshot'
             try:
                 startup = self.initial_sample
                 started = monotonic()
@@ -383,6 +385,7 @@ class PlaybackReader:
                     duration = monotonic() - started
                     self.manager.last_playback_query_seconds = round(duration, 3)
                     self.metrics["adb_seconds_total"] = round(self.metrics["adb_seconds_total"] + duration, 3)
+                stage = 'snapshot_parser'
                 sections = parse_probe(raw)
                 session, session_status = current_session(sections)
                 if session is not None:
@@ -390,8 +393,10 @@ class PlaybackReader:
 
                 # The archive is only loaded/reparsed on a revision change.
                 # All updates of the archive are serialized by manager.lock.
+                stage = 'channel_archive'
                 data = await channel_snapshot(self.manager)
                 rows = data["rows"]
+                stage = 'restore_playback'
                 if not self.saved_loaded:
                     self.saved_record = await read_saved_playback(self.manager, data)
                     self.saved_loaded = True
@@ -406,6 +411,7 @@ class PlaybackReader:
                 device_clock = int(clock[0]) if clock and clock[0].isdigit() else None
                 if device_clock is not None and self.last_inactive_clock is not None and device_clock < self.last_inactive_clock:
                     self.last_inactive_clock = None
+                stage = 'tuner_selection'
                 report = self.tracker.update(sections, rows, startup=startup and session is not None,
                                              since=self.last_inactive_clock)
                 if session_status in ("off", "not_live_tv", "not_broadcast") and device_clock is not None:
@@ -421,9 +427,13 @@ class PlaybackReader:
                           self.saved_record.get("session") != list(self.tracker.session)) or
                          (session is not None and self.tracker.last_event is not None and self.tracker.last is None))
                 if (saved is not None and saved != self.saved_record) or (saved is None and self.saved_record is not None and clear):
+                    stage = 'save_playback'
                     await write_saved_playback(self.manager, saved)
                     self.saved_record = saved
                     self.metrics["storage_writes"] += 1
+                stage = 'programme_mapping'
                 return mapped_programme(report, rows, list_kind=verified_list_kind(data))
-            except (HomeAssistantError, OSError, ValueError):
+            except Exception as exc:
+                self.metrics["last_failed_stage"] = stage
+                self.metrics["last_failed_error"] = type(exc).__name__ + ": " + str(exc)[:160]
                 raise
