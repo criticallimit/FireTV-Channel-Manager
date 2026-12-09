@@ -1185,3 +1185,66 @@ class IncrementalTunerReaderTests(PlaybackReaderRecoveryTests):
         self.assertEqual([c.args[0] for c in manager.command.await_args_list],
             [CURRENT_COMMAND, incremental_command(1796749200), CURRENT_COMMAND])
         self.assertEqual(reader.last_device_clock, 1796749100)
+
+
+class SharedEventStreamDiagnosticTests(unittest.IsolatedAsyncioTestCase):
+    async def test_one_transport_and_concurrent_read(self):
+        import asyncio
+        from unittest.mock import AsyncMock, patch
+        from fcm_test.stream_diagnostics import inspect_event_stream, STREAM_COMMAND
+        native = NativeTunerEventTests().native("1796749201.500", "VOX HD", 91)
+        probe_finished = asyncio.Event()
+        async def chunks(command, **kwargs):
+            self.assertEqual(command, STREAM_COMMAND)
+            self.assertFalse(kwargs["decode"])
+            yield b"FCM_STREAM_START:1796749200\n"
+            await probe_finished.wait()
+            encoded = (native + "\n").encode()
+            yield encoded[:100]
+            yield encoded[100:] + b"FCM_STREAM_EXIT:124\n"
+        async def shell(command, **kwargs):
+            if command.startswith("timeout"):
+                return "FCM_TIMEOUT_OK"
+            if command == "echo FCM_CONCURRENT_OK":
+                probe_finished.set()
+                return "FCM_CONCURRENT_OK"
+            if command == "echo FCM_AFTER_OK":
+                return "FCM_AFTER_OK"
+            if "logcat" in command:
+                return native + "\nFCM_LOG_EXIT:0\n"
+            raise AssertionError(command)
+        device = types.SimpleNamespace(streaming_shell=chunks, shell=AsyncMock(side_effect=shell))
+        transport = types.SimpleNamespace(lock=asyncio.Lock(), device=device,
+            _connect=AsyncMock(), _close=AsyncMock())
+        manager = types.SimpleNamespace(lock=asyncio.Lock(), transport=transport,
+            playback_report={"name": "ZDF HD"})
+        with patch("fcm_test.stream_diagnostics.PROBE_DELAY_SECONDS", 0):
+            report = await inspect_event_stream(manager)
+        self.assertTrue(report["same_adb_transport"])
+        self.assertTrue(report["concurrent_read"]["completed_before_stream_end"])
+        self.assertTrue(report["after_stream_ok"])
+        self.assertTrue(report["all_reference_events_received"])
+        self.assertEqual(report["events"][0]["name"], "VOX HD")
+        self.assertEqual(manager.playback_report["name"], "ZDF HD")
+        transport._connect.assert_awaited_once()
+        transport._close.assert_not_awaited()
+        self.assertFalse(transport.lock.locked())
+        self.assertFalse(manager.lock.locked())
+
+    async def test_failed_stream_closes_existing_transport(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from fcm_test.stream_diagnostics import inspect_event_stream
+        async def chunks(*args, **kwargs):
+            raise OSError("stream failed")
+            yield b""
+        device = types.SimpleNamespace(streaming_shell=chunks,
+            shell=AsyncMock(return_value="FCM_TIMEOUT_OK"))
+        transport = types.SimpleNamespace(lock=asyncio.Lock(), device=device,
+            _connect=AsyncMock(), _close=AsyncMock())
+        manager = types.SimpleNamespace(lock=asyncio.Lock(), transport=transport)
+        with self.assertRaises(RuntimeError):
+            await inspect_event_stream(manager)
+        transport._close.assert_awaited_once()
+        self.assertFalse(manager.lock.locked())
+        self.assertFalse(transport.lock.locked())
