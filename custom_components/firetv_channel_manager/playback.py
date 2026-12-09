@@ -115,6 +115,26 @@ def native_channel_event(line, kind):
     return float(match[1]), result
 
 
+def observed_power(section):
+    """Use only a consistent explicit Android wakefulness observation."""
+    states = set(re.findall(r"(?m)^\s*mWakefulness=(\w+)\b", section))
+    if states and states <= {"Awake", "Dreaming"}:
+        return "on"
+    if states and states <= {"Asleep", "Dozing"}:
+        return "off"
+    return None
+
+
+def publish_power(manager, state):
+    """Retain the latest confirmed state, not an inference from connection loss."""
+    if state not in ("on", "off"):
+        return
+    manager.observed_power = state
+    listener = getattr(manager, "power_observed", None)
+    if listener is not None:
+        listener(state)
+
+
 def current_session(sections):
     power = set(re.findall(r"mWakefulness=(\w+)", sections["power"]))
     if power & {"Asleep", "Dozing"}:
@@ -327,6 +347,10 @@ class PlaybackReader:
                 startup = self.initial_sample
                 sections = parse_probe(await self.manager.command(
                     STARTUP_COMMAND if startup or self.recover_history else CURRENT_COMMAND))
+                # Reuse the existing read-only sample while its operation lock
+                # is still held; do not make a second ADB request.
+                if getattr(self.manager, "transport", None) is not None:
+                    publish_power(self.manager, observed_power(sections["power"]))
                 data = await self.manager.store.async_load() or {}
                 try:
                     rows = verified_rows(data)
