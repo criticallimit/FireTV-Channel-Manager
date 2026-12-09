@@ -443,6 +443,32 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(c.control_followup.confirmed,1)
             self.assertEqual(tv.keys,0)
 
+    async def test_regular_refresh_overlapping_control_confirmation_preserves_state(self):
+        async with session() as (hass,entry,tv,transport,c,changes,calls):
+            await eventually(lambda: c.event_policy.ready and c.event_refresh.task is not None
+                             and c.event_refresh.task.done())
+            before = tv.snapshots
+            await tv.tune(1,"VOX HD",deliver=False)
+            tv.snapshot_started.clear()
+            tv.snapshot_gate = asyncio.Event()
+            poll = asyncio.create_task(c.async_refresh())
+            try:
+                await eventually(lambda: tv.snapshot_started.is_set())
+                c.control_followup.request(kind="number",number=8,name="VOX HD")
+                await asyncio.sleep(.65)
+            finally:
+                tv.snapshot_gate.set()
+                await poll
+            await eventually(lambda: c.control_followup.task.done())
+            self.assertEqual(c.data.get("number"),8)
+            self.assertEqual(c.control_followup.confirmed,1)
+            self.assertEqual(tv.keys,0)
+            # Diagnostic baseline: count reads, without assuming deduplication.
+            print(f"regular/control overlap snapshots: {tv.snapshots-before}")
+            tv.snapshot_gate = None
+            await tv.tune(2,"RTL HD")
+            await eventually(lambda: c.data.get("number")==3)
+
     async def test_missing_native_event_still_gets_control_confirmation(self):
         async with session() as (hass,entry,tv,transport,c,changes,calls):
             await eventually(lambda: c.event_policy.ready and c.event_refresh.task is not None
