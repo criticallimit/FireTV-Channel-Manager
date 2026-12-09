@@ -463,8 +463,8 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(c.data.get("number"),8)
             self.assertEqual(c.control_followup.confirmed,1)
             self.assertEqual(tv.keys,0)
-            # Diagnostic baseline: count reads, without assuming deduplication.
-            print(f"regular/control overlap snapshots: {tv.snapshots-before}")
+            self.assertEqual(tv.snapshots,before+1)
+            self.assertEqual(c.control_followup.reads,0)
             tv.snapshot_gate = None
             await tv.tune(2,"RTL HD")
             await eventually(lambda: c.data.get("number")==3)
