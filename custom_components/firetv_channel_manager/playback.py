@@ -51,22 +51,50 @@ async def inspect_playback(manager):
                 "parsed_result": mapped_programme(observed, rows, list_kind=verified_list_kind(data))}
 
 
-# Do not read the entire log on every poll. Restrict to the known tuner tag,
-# current process, and epoch timestamps. The initial result may be unknown.
-CURRENT_COMMAND = (
+# Device-verified filters: select native tags before restricting the time range.
+# No global line-count limit before filtering. Keep the existing probe layout.
+_PROBE_PREFIX = (
     "echo FCM_POWER; dumpsys power | grep -E 'mWakefulness=' | head -n 4; "
     "echo FCM_ACTIVITY; dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' | head -n 8; "
     "echo FCM_TUNER; dumpsys tv_input | sed -n '/sessionStateMap:/,/mainSessionToken:/p' | "
     "grep -E 'SessionState@|inputId:|sessionId:|callingPid:|sessionToken:|mainSessionToken:|currentChannel(Name|Number|Uri):' | head -n 60; "
     "echo FCM_MEDIA; date +%s; pidof com.amazon.tv.livetv; "
-    "echo FCM_TUNE_EVENTS; logcat -d -t 3000 -v epoch 2>/dev/null | grep -E 'tvsdk_HbbTvTisSession.*onChannelChanged|StationTuner.*Tune to' | tail -n 80; "
-    "echo FCM_END"
 )
-STARTUP_COMMAND = CURRENT_COMMAND.replace(
-    "logcat -d -t 3000 -v epoch 2>/dev/null | grep -E 'tvsdk_HbbTvTisSession.*onChannelChanged|StationTuner.*Tune to' | tail -n 80;",
-    "logcat -d -v epoch 2>/dev/null "
-    "| grep -E 'tvsdk_HbbTvTisSession.*onChannelChanged|StationTuner.*Tune to' | tail -n 80;"
-)
+
+_LOG_FILTER = "tvsdk_HbbTvTisSession.*onChannelChanged|StationTuner.*Tune to"
+_LOG_TAGS = " -s tvsdk_HbbTvTisSession:I StationTuner:I"
+_LOG_FAILED = "FCM_LOG_FAILED"
+_OVERLAP_SECONDS = 3
+
+
+def _probe_command(options):
+    # Capture logcat's failure before the grep/tail pipeline can hide it.
+    return (_PROBE_PREFIX + "echo FCM_TUNE_EVENTS; (logcat " + options
+            + " 2>/dev/null || echo " + _LOG_FAILED + ") | grep -E '"
+            + _LOG_FILTER + "|^" + _LOG_FAILED + "$' | tail -n 81; echo FCM_END")
+
+
+# Full unfiltered history remains the independent reference/failure fallback.
+STARTUP_COMMAND = _probe_command("-d -v epoch")
+CURRENT_COMMAND = _probe_command("-d -v epoch" + _LOG_TAGS)
+
+
+def incremental_command(device_clock):
+    if type(device_clock) is not int or device_clock < 1000000000:
+        return CURRENT_COMMAND
+    since = max(1000000000, device_clock - _OVERLAP_SECONDS)
+    return _probe_command(f"-d -t '{since}.000' -v epoch" + _LOG_TAGS)
+
+
+def sample_clock(sections):
+    clock = sections["media"].splitlines()
+    return int(clock[0]) if clock and clock[0].isdigit() and int(clock[0]) >= 1000000000 else None
+
+
+def log_failed(sections):
+    return _LOG_FAILED in sections["tune_events"].splitlines()
+
+
 LIVE = re.compile(r"com\.amazon\.tv\.livetv/\.TvChannelsPlayerActivity(?:Alias)?(?:[\s}]|$)")
 EVENT = re.compile(r"^\s*(\d{9,}(?:\.\d+)?)\s+(\d+)\s+\d+\s+[VDIWEF]\s+StationTuner\s*:\s*Tune to\s+(.+?)\s*$")
 INPUT_KIND = {"satellite": "satellite", "cable": "cable", "terrestrial": "terrestrial"}
@@ -337,6 +365,7 @@ class PlaybackReader:
         self.tracker = PlaybackTracker()
         self.initial_sample = True
         self.recover_history = True
+        self.last_device_clock = None
 
     async def read(self):
         from .tuning import verified_rows
@@ -346,8 +375,23 @@ class PlaybackReader:
             self.manager.playback_reading = True
             try:
                 startup = self.initial_sample
-                sections = parse_probe(await self.manager.command(
-                    STARTUP_COMMAND if startup or self.recover_history else CURRENT_COMMAND))
+                previous_clock = self.last_device_clock
+                command = (CURRENT_COMMAND if startup or self.recover_history
+                           else incremental_command(previous_clock))
+                sections = parse_probe(await self.manager.command(command))
+                clock = sample_clock(sections)
+                # Reconcile a backwards clock or a rejected time filter without
+                # using an empty/failed result as evidence of no tuner change.
+                if (previous_clock is not None and clock is not None
+                        and clock < previous_clock and command != CURRENT_COMMAND):
+                    sections = parse_probe(await self.manager.command(CURRENT_COMMAND))
+                    clock = sample_clock(sections)
+                if log_failed(sections):
+                    sections = parse_probe(await self.manager.command(STARTUP_COMMAND))
+                    if log_failed(sections):
+                        raise HomeAssistantError("Tuner-Logabfrage fehlgeschlagen.")
+                    clock = sample_clock(sections)
+                self.last_device_clock = clock
                 # Reuse the existing read-only sample while its operation lock
                 # is still held; do not make a second ADB request.
                 if getattr(self.manager, "transport", None) is not None:
@@ -384,6 +428,7 @@ class PlaybackReader:
                 if getattr(self.manager, "transport", None) is not None:
                     publish_power(self.manager, None)
                 self.recover_history = True
+                self.last_device_clock = None
                 raise
             finally:
                 self.manager.playback_reading = False

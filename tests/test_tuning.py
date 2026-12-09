@@ -1117,3 +1117,71 @@ class TunerLogDiagnosticTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("logcat -c", call.args[0])
             self.assertNotIn("input keyevent", call.args[0])
         self.assertFalse(manager.lock.locked())
+
+
+class IncrementalTunerReaderTests(PlaybackReaderRecoveryTests):
+    async def test_native_time_filter_keeps_all_events_after_previous_sample(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from fcm_test.playback import PlaybackReader, CURRENT_COMMAND, incremental_command
+        from fcm_test.traffic import category
+        fixture = NativeTunerEventTests()
+        old = fixture.native("1796749199.500", "ZDF HD", 2)
+        events = "\n".join(fixture.native(stamp, name, number) for stamp, name, number in (
+            ("1796749204.100", "ProSieben HD", 90),
+            ("1796749209.200", "RTL HD", 88),
+            ("1796749214.300", "arte HD", 15)))
+        manager = types.SimpleNamespace(lock=asyncio.Lock(), command=AsyncMock(side_effect=[
+            self.raw(self.sections(old, clock="1796749200")),
+            self.raw(self.sections(events, clock="1796749215")),
+            self.raw(self.sections("", clock="1796749230"))]),
+            store=types.SimpleNamespace(async_load=AsyncMock(return_value={}), async_save=AsyncMock()))
+        reader = PlaybackReader(manager)
+        self.assertEqual((await reader.read())["name"], "ZDF HD")
+        self.assertEqual((await reader.read())["name"], "arte HD")
+        self.assertEqual((await reader.read())["name"], "arte HD")
+        self.assertEqual([c.args[0] for c in manager.command.await_args_list],
+            [CURRENT_COMMAND, incremental_command(1796749200), incremental_command(1796749215)])
+        self.assertIn("-t '1796749197.000' -v epoch -s tvsdk_HbbTvTisSession:I StationTuner:I",
+                      incremental_command(1796749200))
+        self.assertNotIn("-t 3000", incremental_command(1796749200))
+        self.assertEqual(category(incremental_command(1796749200)), "playback_regular")
+        self.assertEqual(category(CURRENT_COMMAND), "playback_history_or_diagnostic")
+
+    async def test_rejected_filter_recovers_using_full_reference(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from fcm_test.playback import PlaybackReader, CURRENT_COMMAND, STARTUP_COMMAND, incremental_command
+        fixture = NativeTunerEventTests()
+        first = self.raw(self.sections(fixture.native("1796749199.500"), clock="1796749200"))
+        failure = self.raw(self.sections("FCM_LOG_FAILED", clock="1796749215"))
+        fresh = self.raw(self.sections(fixture.native("1796749214.500", "VOX HD", 91), clock="1796749215"))
+        manager = types.SimpleNamespace(lock=asyncio.Lock(),
+            command=AsyncMock(side_effect=[first, failure, fresh, failure, failure]),
+            store=types.SimpleNamespace(async_load=AsyncMock(return_value={}), async_save=AsyncMock()))
+        reader = PlaybackReader(manager)
+        await reader.read()
+        self.assertEqual((await reader.read())["name"], "VOX HD")
+        self.assertEqual([c.args[0] for c in manager.command.await_args_list],
+            [CURRENT_COMMAND, incremental_command(1796749200), STARTUP_COMMAND])
+        with self.assertRaisesRegex(RuntimeError, "Tuner-Logabfrage"):
+            await reader.read()
+        self.assertTrue(reader.recover_history)
+        self.assertIsNone(reader.last_device_clock)
+        self.assertFalse(manager.lock.locked())
+
+    async def test_startup_recovery_and_clock_discontinuity_use_history(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from fcm_test.playback import PlaybackReader, CURRENT_COMMAND, incremental_command
+        first = self.raw(self.sections(NativeTunerEventTests().native("1796749199.500"), clock="1796749200"))
+        backwards = self.raw(self.sections("", clock="1796749100"))
+        manager = types.SimpleNamespace(lock=asyncio.Lock(),
+            command=AsyncMock(side_effect=[first, backwards, backwards]),
+            store=types.SimpleNamespace(async_load=AsyncMock(return_value={}), async_save=AsyncMock()))
+        reader = PlaybackReader(manager)
+        await reader.read()
+        await reader.read()
+        self.assertEqual([c.args[0] for c in manager.command.await_args_list],
+            [CURRENT_COMMAND, incremental_command(1796749200), CURRENT_COMMAND])
+        self.assertEqual(reader.last_device_clock, 1796749100)

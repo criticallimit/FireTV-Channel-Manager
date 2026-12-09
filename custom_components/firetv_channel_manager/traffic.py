@@ -9,7 +9,9 @@ COUNTERS = ("attempts", "shell_calls", "succeeded", "failed", "cancelled",
 
 def category(command):
     if command.startswith("echo FCM_POWER;"):
-        return "playback_regular" if "logcat -d -t 3000 -v epoch" in command else "playback_history_or_diagnostic"
+        return ("playback_regular" if ("logcat -d -t 3000 -v epoch" in command
+                or ("logcat -d -t '" in command and "tvsdk_HbbTvTisSession:I" in command))
+                else "playback_history_or_diagnostic")
     if command == "dumpsys power":
         return "power_status"
     return "other"
