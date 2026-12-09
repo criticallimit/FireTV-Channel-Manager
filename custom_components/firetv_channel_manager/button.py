@@ -13,6 +13,7 @@ from .guide_sync import prepare, stage, export_paths, read_verified, compare_exp
 from .controls import REMOTE_KEYS, press_remote_key
 from .operations import run_operation
 from .transport import DirectADB
+from .apk_export import export_turnstile
 from .usb import cleanup_after_verified_sync, usb_action, format_usb_report
 from .broadcast_plan import save_broadcast_preview, plan_broadcast_restore
 from .broadcast_experimental import run_experimental
@@ -545,6 +546,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
     async_add_entities([ManagerButton(entry, manager, "transfer")])
     async_add_entities([RemoteButton(entry, manager, kind) for kind in REMOTE_KEYS])
     async_add_entities([USBButton(entry, manager, kind) for kind in ("list", "cleanup")])
+    async_add_entities([TurnstileExportButton(entry, manager)])
 
 
 class ManagerButton(ButtonEntity):
@@ -602,3 +604,29 @@ class USBButton(ButtonEntity):
                 persistent_notification.async_create(self.manager.hass, message,
                     title="Fire TV – USB-Dateien",
                     notification_id=self.manager.notification_id + "_usb")
+
+
+class TurnstileExportButton(ButtonEntity):
+    """Temporary diagnostic, no automatic device action."""
+    _attr_has_entity_name = True
+    _attr_should_poll = False
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_name = "Turnstile-APK exportieren"
+    _attr_icon = "mdi:package-down"
+
+    def __init__(self, entry, manager):
+        self.manager = manager
+        self._attr_unique_id = f"{entry.entry_id}_turnstile_export"
+        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Smart TV Manager for Amazon Fire TV", manufacturer="Fire TV", model="Fire TV Smart TV")
+
+    async def async_press(self):
+        try:
+            link = await export_turnstile(self.manager)
+            message = "[Turnstile-APK herunterladen](" + link + ")\n\nEinmaliger Download, 10 Minuten gültig. APK und Prüfsummen im ZIP. Nichts auf dem Fernseher installiert."
+        except Exception as exc:
+            message = "Export fehlgeschlagen: " + str(exc)
+            raise HomeAssistantError(message) from exc
+        finally:
+            persistent_notification.async_create(self.manager.hass, message,
+                title="Fire TV – Turnstile-Export",
+                notification_id=self.manager.notification_id + "_turnstile")

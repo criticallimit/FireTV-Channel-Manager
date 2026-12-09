@@ -1,6 +1,7 @@
 """Independent local ADB transport and Wake-on-LAN, no HA ADB service."""
 import asyncio
 import ipaddress
+import io
 import re
 import socket
 from pathlib import Path
@@ -151,6 +152,35 @@ class DirectADB:
                 await self._close()
                 raise HomeAssistantError("ADB-Verbindung/Befehl fehlgeschlagen: " +
                                          type(exc).__name__) from exc
+
+    async def pull_apk(self, path, max_bytes):
+        """One read-only ADB sync transfer on the existing authenticated device."""
+        if not re.fullmatch(r"/(?:system(?:_ext)?|product|vendor|odm|data/app)/[A-Za-z0-9_./+~=\-@]+\.apk", path) or ".." in path.split("/"):
+            raise HomeAssistantError("APK-Pfad nicht zulässig.")
+        async with self.lock:
+            try:
+                async with asyncio.timeout(90):
+                    await self._connect()
+                    _, size, _ = await self.device.stat(path, transport_timeout_s=5, read_timeout_s=10)
+                    if not 0 < size <= max_bytes:
+                        raise HomeAssistantError("APK-Größe außerhalb des zulässigen Bereichs.")
+                    class BoundedBuffer(io.BytesIO):
+                        def write(self, data):
+                            if self.tell() + len(data) > size:
+                                raise ValueError("APK exceeds verified size")
+                            return super().write(data)
+                    with BoundedBuffer() as stream:
+                        await self.device.pull(path, stream, transport_timeout_s=5, read_timeout_s=35)
+                        raw = stream.getvalue()
+                    if len(raw) != size:
+                        raise HomeAssistantError("APK-Übertragung unvollständig.")
+                    return raw
+            except asyncio.CancelledError:
+                await self._close()
+                raise
+            except Exception as exc:
+                await self._close()
+                raise HomeAssistantError("APK-Export fehlgeschlagen: " + type(exc).__name__ + " – " + str(exc)) from exc
 
     async def discover(self):
         response = await self.command(
