@@ -1,0 +1,160 @@
+"""Exercise Beta 42's actual coordinator on real Home Assistant Core.
+
+Only the television is simulated. No live TV, no release, no user credentials.
+Run with HA Core 2026.12.0 and the integration's existing dependencies.
+"""
+import asyncio
+import sys
+import types
+import unittest
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import MappingProxyType
+from unittest.mock import patch
+
+# Import the existing fake TV before real HA. Its original standalone tests
+# install two stub modules; discard them before importing the real HA package.
+from event_end_to_end import Television, verified_data
+from event_policy_lab import EPOCH, lifecycle, native
+for name in ("homeassistant.exceptions", "homeassistant"):
+    sys.modules.pop(name, None)
+
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
+from homeassistant.core import HomeAssistant, SupportsResponse
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
+
+pkg = types.ModuleType("fcm_ha_core")
+pkg.__path__ = [str(Path(__file__).resolve().parents[1] / "custom_components/firetv_channel_manager")]
+sys.modules[pkg.__name__] = pkg
+from fcm_ha_core.sensor import PlaybackCoordinator
+from fcm_ha_core.transport import DirectADB
+from fcm_ha_core.event_stream import COMMAND
+
+
+class SimulatedTV(Television):
+    def snapshot(self):
+        # The real beta 42 shell probe returns the device clock in non-live
+        # mode too; align the old standalone fixture with that actual output.
+        raw = super().snapshot()
+        if self.power == "Awake" and not self.live:
+            raw = raw.replace(b"FCM_MEDIA\n\n", f"FCM_MEDIA\n{EPOCH+self.t}\n".encode())
+        return raw
+
+
+async def eventually(predicate, timeout=5):
+    async with asyncio.timeout(timeout):
+        while not predicate():
+            await asyncio.sleep(.02)
+
+
+@asynccontextmanager
+async def session(*, standby=False):
+    with TemporaryDirectory() as directory:
+        hass = HomeAssistant(directory)
+        entry = ConfigEntry(
+            data={}, discovery_keys=MappingProxyType({}), domain="firetv_channel_manager",
+            minor_version=1, options={}, source="user", state=ConfigEntryState.LOADED,
+            subentries_data=None, title="Simulated Fire TV", unique_id="test", version=1,
+        )
+        tv = SimulatedTV()
+        tv.power = "Asleep" if standby else "Awake"
+        tv.stream_command = COMMAND
+        tv.stream_marker = f"FCM_STREAM_START:{EPOCH}\n".encode()
+        server = await asyncio.start_server(tv.run, "127.0.0.1", 0)
+        transport = DirectADB(hass, "192.168.1.20")
+        transport.host = "127.0.0.1"
+        transport.signer = object()
+        state = verified_data()
+        calls = []
+        async def load():
+            return dict(state)
+        async def save(data):
+            state.clear()
+            state.update(data)
+        async def guide(call):
+            calls.append(call.data["at"])
+            now = datetime.now(timezone.utc)
+            return {"channels":[{"id":"vox","name":"VOX","programs":[
+                {"title":"Test Sendung","start":(now-timedelta(hours=1)).isoformat(),
+                 "end":(now+timedelta(hours=1)).isoformat()}]}]}
+        hass.services.async_register("tv_guide", "get_guide", guide,
+                                     supports_response=SupportsResponse.ONLY)
+        manager = types.SimpleNamespace(lock=asyncio.Lock(), transport=transport,
+            command=transport.command, store=types.SimpleNamespace(async_load=load, async_save=save))
+        coordinator = PlaybackCoordinator(hass, entry, manager)
+        assert isinstance(coordinator, DataUpdateCoordinator)
+        changes = []
+        unsubscribe = coordinator.async_add_listener(lambda: changes.append(dict(coordinator.data or {})))
+        with patch("fcm_ha_core.transport.ADB_PORT",server.sockets[0].getsockname()[1]):
+            try:
+                await coordinator.async_refresh()
+                yield hass, entry, tv, transport, coordinator, changes, calls
+            finally:
+                unsubscribe()
+                coordinator.close_events()
+                await asyncio.wait_for(transport.close(), 5)
+                await asyncio.wait_for(entry._async_process_on_unload(hass), 12)
+                server.close()
+                await server.wait_closed()
+                assert not tv.errors, tv.errors
+
+
+class CoreTests(unittest.IsolatedAsyncioTestCase):
+    async def test_real_coordinator_events_epg_and_cleanup(self):
+        async with session() as (hass, entry, tv, transport, c, changes, calls):
+            await eventually(lambda: c.event_policy.ready and not c.event_policy.pending)
+            await eventually(lambda: c.data.get("number") == 2)
+            await tv.tune(2,"VOX HD")
+            await eventually(lambda: c.data.get("number") == 8)
+            await eventually(lambda: c.programme_schedule.current() is not None)
+            self.assertEqual(c.data["name"],"VOX HD")
+            self.assertEqual(c.programme_schedule.current()["title"],"Test Sendung")
+            self.assertTrue(any(x.get("number") == 8 for x in changes))
+            before = len(calls)
+            await c.async_refresh()
+            self.assertEqual(len(calls),before)
+            self.assertEqual(tv.connections,1)
+            tv.t = 3
+            tv.power = "Asleep"
+            await tv.event((lifecycle(3,"power_screen_state","0")+"\n").encode())
+            await eventually(lambda: c.data.get("status") == "off")
+            self.assertEqual(c.update_interval.total_seconds(),60)
+            self.assertIsNone(c.programme_schedule.current())
+            self.assertIsNone(c.programme_schedule.next_at)
+            stream = transport.event_stream
+        self.assertTrue(stream.task.done())
+        self.assertIsNone(transport.device)
+        self.assertTrue(c.event_refresh.closed)
+
+    async def test_startup_off_and_remote_wake_with_fallback(self):
+        async with session(standby=True) as (hass, entry, tv, transport, c, changes, calls):
+            self.assertEqual(c.data["status"],"off")
+            self.assertEqual(c.update_interval.total_seconds(),60)
+            self.assertIsNone(transport.event_stream)
+            self.assertEqual(calls,[])
+            tv.power = "Awake"
+            tv.t = 40
+            tv.history.append(native(5,"VOX HD"))
+            # Explicitly simulate the next scheduled fallback read.
+            await c.async_refresh()
+            self.assertEqual(c.data["number"],8)
+            self.assertEqual(c.update_interval.total_seconds(),15)
+            await eventually(lambda: c.event_policy.ready)
+            self.assertEqual(tv.connections,1)
+
+    async def test_stream_disconnect_restores_polling_without_replaying_control(self):
+        async with session() as (hass, entry, tv, transport, c, changes, calls):
+            await eventually(lambda: c.event_policy.ready)
+            tv.writer.close()
+            await tv.writer.wait_closed()
+            await eventually(lambda: not c.event_policy.ready)
+            await eventually(lambda: tv.connections >= 2 and c.data.get("status") == "live_tv")
+            self.assertEqual(c.update_interval.total_seconds(),15)
+            self.assertEqual(tv.keys,0)
+            self.assertFalse(transport.event_capable)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
