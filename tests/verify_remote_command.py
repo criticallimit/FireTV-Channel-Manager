@@ -1,0 +1,59 @@
+"""Execute the candidate shell command against controlled power/input executables."""
+import asyncio
+import os
+import subprocess
+import sys
+import tempfile
+import types
+from pathlib import Path
+from unittest.mock import AsyncMock
+
+pkg = types.ModuleType("fcm_remote_test")
+pkg.__path__ = [str(Path(__file__).resolve().parents[1] / "custom_components/firetv_channel_manager")]
+sys.modules[pkg.__name__] = pkg
+sys.modules["homeassistant"] = types.ModuleType("homeassistant")
+exc = types.ModuleType("homeassistant.exceptions")
+exc.HomeAssistantError = RuntimeError
+sys.modules[exc.__name__] = exc
+from fcm_remote_test.controls import direct_remote_command, press_remote_key
+
+with tempfile.TemporaryDirectory() as tmp:
+    path = Path(tmp)
+    (path / "dumpsys").write_text('#!/bin/sh\nprintf "%s\\n" "$POWER_SAMPLE"\n')
+    (path / "input").write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$KEY_LOG"\nexit "$KEY_RESULT"\n')
+    for exe in ("dumpsys", "input"):
+        (path / exe).chmod(0o755)
+    log = path / "keys"
+    env = {**os.environ, "PATH": tmp + ":" + os.environ["PATH"], "KEY_LOG": str(log)}
+    def execute(kind, power, result=0):
+        log.unlink(missing_ok=True)
+        proc = subprocess.run(["sh", "-c", direct_remote_command(kind)],
+            env={**env, "POWER_SAMPLE": power, "KEY_RESULT": str(result)},
+            capture_output=True, text=True, timeout=5)
+        return proc.stdout.splitlines(), log.read_text().splitlines() if log.exists() else []
+    for kind, code in (("channel_up",166),("channel_down",167),("live_tv",170)):
+        for power in ("  mWakefulness=Awake", "mWakefulness=Dreaming"):
+            assert execute(kind,power) == (["SENT"], [f"keyevent {code}"])
+        for power in ("", "mWakefulness=Asleep", "mWakefulness=Dozing", "mWakefulness=AwakeFake", "mWakefulness=Asleep\nmWakefulness=Awake"):
+            assert execute(kind,power) == (["TV_OFF"], [])
+        assert execute(kind,"mWakefulness=Awake",1) == ([], [f"keyevent {code}"])
+
+async def check_dispatch():
+    mgr = types.SimpleNamespace(transport=object(), lock=asyncio.Lock(),
+        power_state=AsyncMock(), command=AsyncMock(return_value="SENT"))
+    await press_remote_key(mgr,"channel_up")
+    mgr.command.assert_awaited_once_with(direct_remote_command("channel_up"))
+    mgr.power_state.assert_not_awaited()
+    mgr.command.reset_mock()
+    mgr.command.return_value = "TV_OFF"
+    try:
+        await press_remote_key(mgr,"channel_down")
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("Off state not rejected")
+    mgr.command.assert_awaited_once()
+    mgr.power_state.assert_not_awaited()
+
+asyncio.run(check_dispatch())
+print("Shell guard executed; correct keys, off/unknown rejection, no duplicate calls. Physical Fire OS timing not measured.")

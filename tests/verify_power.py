@@ -30,7 +30,7 @@ module("homeassistant.helpers.event", async_track_state_change_event=lambda *a: 
 module("homeassistant.core", callback=lambda f: f)
 from fcm_power_test.playback import PlaybackReader, observed_power, publish_power
 from fcm_power_test.switch import TelevisionSwitch
-from fcm_power_test.controls import press_remote_key
+from fcm_power_test.controls import press_remote_key, direct_remote_command
 from fcm_power_test.operations import control_access
 
 def sample(power):
@@ -95,7 +95,7 @@ async def verify_lock_contention():
             entered.set()
             await finish.wait()
             return sample("mWakefulness=Awake")
-        assert cmd == "input keyevent 166 && echo SENT"
+        assert cmd == direct_remote_command("channel_up")
         return "SENT"
     manager = types.SimpleNamespace(transport=object(), lock=asyncio.Lock(),
         command=command, power_state=AsyncMock(return_value="on"),
@@ -111,6 +111,7 @@ async def verify_lock_contention():
     await read_task
     await remote
     assert len(calls) == 2 and not manager.lock.locked() and not manager.playback_reading
+    manager.power_state.assert_not_awaited()
     # A real maintenance lock is still protected.
     async with manager.lock:
         try: await press_remote_key(manager, "channel_up")

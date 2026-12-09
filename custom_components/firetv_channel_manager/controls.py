@@ -12,6 +12,18 @@ REMOTE_KEYS = {
     "live_tv": (170, "Live-TV", "mdi:television-classic"),
 }
 
+def direct_remote_command(kind):
+    """Match the existing power_state guard, then dispatch a single key."""
+    if kind not in ("channel_up", "channel_down", "live_tv"):
+        raise HomeAssistantError("Unbekannte direkte TV-Taste.")
+    code = REMOTE_KEYS[kind][0]
+    return (
+        "if dumpsys power | grep -E '^[[:space:]]*mWakefulness=(Awake|Asleep|Dozing|Dreaming)([^[:alnum:]_]|$)' "
+        "| head -n 1 | grep -qE 'mWakefulness=(Awake|Dreaming)([^[:alnum:]_]|$)'; "
+        f"then input keyevent {code} && echo SENT; else echo TV_OFF; fi"
+    )
+
+
 async def press_remote_key(manager, kind):
     if kind not in REMOTE_KEYS:
         raise HomeAssistantError("Unbekannte Fernbedienungstaste.")
@@ -20,8 +32,13 @@ async def press_remote_key(manager, kind):
         if kind in ("volume_up", "volume_down", "mute") and https is not None:
             if await https(kind):
                 return
-        if await manager.power_state() != "on":
-            raise HomeAssistantError("Fernseher zuerst einschalten.")
-        result = await manager.command(f"input keyevent {REMOTE_KEYS[kind][0]} && echo SENT")
+        if kind in ("channel_up", "channel_down", "live_tv") and getattr(manager, "transport", None) is not None:
+            result = await manager.command(direct_remote_command(kind))
+            if "TV_OFF" in result.splitlines():
+                raise HomeAssistantError("Fernseher zuerst einschalten.")
+        else:
+            if await manager.power_state() != "on":
+                raise HomeAssistantError("Fernseher zuerst einschalten.")
+            result = await manager.command(f"input keyevent {REMOTE_KEYS[kind][0]} && echo SENT")
         if "SENT" not in result.splitlines():
             raise HomeAssistantError("Fernbedienungsbefehl konnte nicht gesendet werden.")
