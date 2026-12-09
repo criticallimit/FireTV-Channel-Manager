@@ -1368,3 +1368,81 @@ class StandbyWakeRecoveryTests(PlaybackReaderRecoveryTests):
         self.assertIsNone(report["name"])
         report = tracker.update(self.sections(stale, clock="1796749210"), wake_since=1796749205)
         self.assertIsNone(report["name"])
+
+
+class ProgrammeScheduleTests(unittest.IsolatedAsyncioTestCase):
+    async def test_boundary_updates_without_playback_poll_and_off_cancels(self):
+        import asyncio
+        from datetime import datetime, timedelta
+        from unittest.mock import AsyncMock, Mock
+        from fcm_test.programme import ProgrammeSchedule, CurrentProgrammeReader
+        services = types.SimpleNamespace(has_service=Mock(return_value=True),
+            async_call=AsyncMock(return_value=CurrentProgrammeTests().payload()))
+        reader = CurrentProgrammeReader(types.SimpleNamespace(services=services))
+        clock = [datetime.fromisoformat("2026-12-08T18:30:00+01:00")]
+        timers = {}
+        def schedule_at(when, fire):
+            timers[when] = fire
+            return lambda: timers.pop(when, None)
+        schedule = ProgrammeSchedule(reader, schedule_at=schedule_at,
+            spawn=asyncio.create_task, now=lambda: clock[0])
+        notify = Mock()
+        schedule.notify = notify
+        report = {"name":"VOX HD", "status":"live_tv", "reception":"satellite"}
+        schedule.observe(report)
+        await schedule.task
+        self.assertEqual(schedule.current()["title"], "First Dates")
+        for _ in range(10):
+            clock[0] += timedelta(seconds=120)
+            schedule.observe(report)
+        self.assertEqual(reader.requests, 1)
+        self.assertEqual(len(timers), 1)
+        clock[0] = next(iter(timers))
+        fire = timers.pop(clock[0])
+        fire()
+        await schedule.task
+        self.assertEqual(schedule.current()["title"], "Das perfekte Dinner")
+        self.assertEqual(schedule.timer_fires, 1)
+        self.assertEqual(reader.requests, 2)
+        self.assertEqual(notify.call_count, 2)
+        stale = next(iter(timers.values()))
+        schedule.observe({"status":"off"})
+        self.assertEqual(timers, {})
+        self.assertIsNone(schedule.current())
+        stale()
+        self.assertIsNone(schedule.task)
+        self.assertEqual(reader.requests, 2)
+        schedule.close()
+
+    async def test_channel_change_cancels_pending_result_and_missing_data_retries(self):
+        import asyncio
+        from datetime import datetime, timedelta
+        from unittest.mock import AsyncMock, Mock
+        from fcm_test.programme import ProgrammeSchedule, CurrentProgrammeReader
+        first_started = asyncio.Event()
+        async def service(*args, **kwargs):
+            if not first_started.is_set():
+                first_started.set()
+                await asyncio.Event().wait()
+            return CurrentProgrammeTests().payload()
+        services = types.SimpleNamespace(has_service=Mock(return_value=True),
+                                        async_call=AsyncMock(side_effect=service))
+        reader = CurrentProgrammeReader(types.SimpleNamespace(services=services))
+        clock = [datetime.fromisoformat("2026-12-08T18:30:00+01:00")]
+        timers = {}
+        def schedule_at(when, fire):
+            timers[when] = fire
+            return lambda: timers.pop(when, None)
+        schedule = ProgrammeSchedule(reader, schedule_at=schedule_at,
+            spawn=asyncio.create_task, now=lambda: clock[0])
+        schedule.observe({"name":"VOX HD", "status":"live_tv"})
+        await first_started.wait()
+        pending = schedule.task
+        schedule.observe({"name":"ZDF HD", "status":"live_tv"})
+        await asyncio.gather(pending, return_exceptions=True)
+        await schedule.task
+        self.assertIsNone(schedule.current())
+        self.assertEqual(schedule.next_at, clock[0] + timedelta(seconds=60))
+        self.assertEqual(reader.requests, 2)
+        schedule.close()
+        self.assertEqual(timers, {})

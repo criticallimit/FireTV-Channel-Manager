@@ -4,11 +4,13 @@ from datetime import timedelta
 
 from homeassistant.components.sensor import SensorEntity
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.core import callback
 from homeassistant.helpers.entity import DeviceInfo
+from homeassistant.helpers.event import async_track_point_in_utc_time
 from homeassistant.helpers.update_coordinator import CoordinatorEntity, DataUpdateCoordinator, UpdateFailed
 
 from .playback import PlaybackReader
-from .programme import CurrentProgrammeReader
+from .programme import CurrentProgrammeReader, ProgrammeSchedule
 
 DOMAIN = "firetv_channel_manager"
 SCAN_INTERVAL = timedelta(seconds=15)
@@ -40,6 +42,13 @@ class PlaybackCoordinator(DataUpdateCoordinator):
         self.manager = manager
         self.reader = PlaybackReader(manager)
         self.programme_reader = CurrentProgrammeReader(hass)
+        self.programme_schedule = ProgrammeSchedule(
+            self.programme_reader,
+            schedule_at=self._schedule_programme,
+            spawn=lambda coro: entry.async_create_background_task(
+                hass, coro, name=f"{self.name}_epg"),
+        )
+        entry.async_on_unload(self.programme_schedule.close)
         self.snapshot_attempts = 0
         self.snapshot_busy = 0
         self.snapshot_failures = 0
@@ -47,6 +56,12 @@ class PlaybackCoordinator(DataUpdateCoordinator):
         self.snapshot_non_live = 0
         self.manager.traffic_coordinator = self
         self.manager.power_refresh = self.request_power_refresh
+
+    def _schedule_programme(self, when, fire):
+        @callback
+        def at_deadline(_now):
+            fire()
+        return async_track_point_in_utc_time(self.hass, at_deadline, when)
 
     def request_power_refresh(self):
         # Called only after an explicit confirmed power operation released its
@@ -67,8 +82,8 @@ class PlaybackCoordinator(DataUpdateCoordinator):
             elif report.get("status") in ("not_live_tv", "not_broadcast"):
                 self.snapshot_non_live += 1
             self._publish_position(report)
-            programme = await self.programme_reader.read(report)
-            return {**report, "programme": programme}
+            self.programme_schedule.observe(report)
+            return report
         except (HomeAssistantError, OSError, ValueError) as exc:
             self.snapshot_failures += 1
             # If last confirmed off, retain the slow retry cadence on loss of
@@ -77,7 +92,7 @@ class PlaybackCoordinator(DataUpdateCoordinator):
                                     if getattr(self.manager, "observed_power", None) == "off"
                                     else SCAN_INTERVAL)
             self._publish_position({})
-            self.programme_reader.clear()
+            self.programme_schedule.observe({})
             raise UpdateFailed(str(exc)) from exc
 
     def _publish_position(self, report):
@@ -121,9 +136,15 @@ class CurrentProgramme(CurrentBroadcast):
     def __init__(self, coordinator, entry):
         super().__init__(coordinator, entry, "current_show", "Aktuelle Sendung", "programme", "mdi:television-guide")
 
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        schedule = self.coordinator.programme_schedule
+        schedule.notify = self.async_write_ha_state
+        self.async_on_remove(lambda: setattr(schedule, "notify", None))
+
     @property
     def native_value(self):
-        programme = (self.coordinator.data or {}).get("programme")
+        programme = self.coordinator.programme_schedule.current()
         return programme["title"][:255] if self.available and programme else None
 
     @property
@@ -131,6 +152,6 @@ class CurrentProgramme(CurrentBroadcast):
         if not self.available:
             return super().extra_state_attributes
         report = self.coordinator.data or {}
-        programme = report.get("programme")
+        programme = self.coordinator.programme_schedule.current()
         return {"channel": report.get("name"), "number": report.get("number"),
                 "source": "tv_guide_epg", **(programme or {})}

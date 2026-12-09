@@ -58,6 +58,9 @@ def _register_tune_service(hass):
                 "snapshot_busy": coordinator.snapshot_busy,
                 "snapshot_failures": coordinator.snapshot_failures,
                 "epg_service_requests": coordinator.programme_reader.requests,
+                "epg_timer_fires": coordinator.programme_schedule.timer_fires,
+                "epg_next_update_utc": (coordinator.programme_schedule.next_at.isoformat()
+                                        if coordinator.programme_schedule.next_at else None),
                 "configured_poll_interval_seconds": coordinator.update_interval.total_seconds(),
                 "snapshot_off": coordinator.snapshot_off,
                 "snapshot_non_live": coordinator.snapshot_non_live,
