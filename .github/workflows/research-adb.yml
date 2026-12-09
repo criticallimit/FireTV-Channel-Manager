@@ -5,6 +5,7 @@ on:
     paths:
       - 'experiments/adb_library_concurrency.py'
       - 'experiments/adb_mux_lab.py'
+      - 'experiments/event_policy_lab.py'
       - '.github/workflows/research-adb.yml'
   workflow_dispatch:
 permissions:
@@ -17,3 +18,4 @@ jobs:
       - run: python -m pip install 'adb-shell[async]==0.4.4'
       - run: python experiments/adb_mux_lab.py
       - run: python experiments/adb_library_concurrency.py
+      - run: python experiments/event_policy_lab.py
