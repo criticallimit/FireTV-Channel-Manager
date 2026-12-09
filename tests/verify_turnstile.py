@@ -46,10 +46,32 @@ async def main():
     assert await rest.send_command(None, entry, "volume_up")
     assert calls == [("POST", "/v1/FireTV?action=volume_up", {"token": "test-token"})]
     assert not await rest.send_command(None, entry, "channel_up")
+    calls.clear()
+    for number in (2, 12, 123, 1049):
+        assert await rest.send_number(None, entry, number)
+    assert calls == [("POST", rest.KEYBOARD, {"token": "test-token", "body": {"text": str(n)}})
+                     for n in (2, 12, 123, 1049)]
+    from fcm_rest_test.tuning import tune_verified
+    mgr = types.SimpleNamespace(cancel=False, remote_number_https=AsyncMock(return_value=True),
+                                command=AsyncMock(return_value="SENT"))
+    result = await tune_verified(mgr, 123, "Test", None)
+    assert result["sent"] and result["number"] == 123
+    mgr.remote_number_https.assert_awaited_once_with(123)
+    mgr.command.assert_not_awaited()
+    mgr.remote_number_https.return_value = False
+    await tune_verified(mgr, 12, "Test", None)
+    mgr.command.assert_awaited_once()
+    mgr.command.reset_mock()
+    mgr.remote_number_https.side_effect = RuntimeError("uncertain")
+    try: await tune_verified(mgr, 12, "Test", None)
+    except RuntimeError: pass
+    else: raise AssertionError("uncertain keyboard command replayed")
+    mgr.command.assert_not_awaited()
     async def rejected(*args, **kwargs):
         return 403, {"description": "Request uri is unauthorized"}
     rest.request = rejected
     assert not await rest.send_command(None, entry, "mute")
+    assert not await rest.send_number(None, entry, 123)
     async def uncertain(*args, **kwargs):
         raise RuntimeError("timeout after send")
     rest.request = uncertain

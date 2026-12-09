@@ -14,6 +14,7 @@ OPTION = "turnstile_pairing"
 API_KEY = "0987654321"
 DISPLAY = "/v1/FireTV/pin/display"
 VERIFY = "/v1/FireTV/pin/verify"
+KEYBOARD = "/v1/FireTV/keyboard"
 READ_ROUTES = ("/v1/FireTV/status", "/v1/FireTV/properties")
 COMMANDS = frozenset(("volume_up", "volume_down", "mute", "sleep"))
 COMMAND_PATHS = frozenset("/v1/FireTV?action=" + action for action in COMMANDS)
@@ -61,7 +62,7 @@ async def request(hass, host, fingerprint, method, path, *, token=None, body=Non
     host = local_host(host)
     if not re.fullmatch(r"[a-f0-9]{64}", fingerprint or ""):
         raise HomeAssistantError("Invalid TV TLS fingerprint.")
-    if (method, path) not in {("POST", DISPLAY), ("POST", VERIFY)} | {("POST", p) for p in COMMAND_PATHS} | {("GET", p) for p in READ_ROUTES}:
+    if (method, path) not in {("POST", DISPLAY), ("POST", VERIFY), ("POST", KEYBOARD)} | {("POST", p) for p in COMMAND_PATHS} | {("GET", p) for p in READ_ROUTES}:
         raise HomeAssistantError("Unsupported Turnstile request.")
     headers = {"X-Api-Key": API_KEY, "Accept": "application/json", "Content-Type": "application/json; charset=utf-8"}
     if token is not None:
@@ -210,3 +211,27 @@ async def wake_via_dial(hass, entry):
     except (aiohttp.ClientError, OSError, TimeoutError):
         # Wake is a discrete on request, never a power toggle.
         return False
+
+
+async def send_number(hass, entry, number):
+    """Send the complete programme number via the Fire OS 8 keyboard route.
+
+    A successful HTTP response acknowledges delivery, not a confirmed tune.
+    Fall back only after a definite rejection or failure before dispatch.
+    """
+    if type(number) is not int or not 1 <= number <= 99999:
+        raise HomeAssistantError("Ungültige Programmplatznummer.")
+    pairing = configured_pairing(entry)
+    if pairing is None:
+        return False
+    host, fingerprint, token = pairing
+    try:
+        status, _ = await request(hass, host, fingerprint, "POST", KEYBOARD,
+                                  token=token, body={"text": str(number)})
+    except NotSent:
+        return False
+    if 200 <= status < 300:
+        return True
+    if status in (401, 403, 404, 405, 415, 501):
+        return False
+    raise HomeAssistantError(f"HTTPS-Programmwahl nicht bestätigt (HTTP {status}); keine doppelte Eingabe.")

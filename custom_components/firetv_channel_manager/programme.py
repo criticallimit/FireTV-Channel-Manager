@@ -7,6 +7,14 @@ from time import monotonic
 
 from homeassistant.exceptions import HomeAssistantError
 
+# Exact native names from the existing regional synchronization policy;
+# canonical IDs from HA-TV-Guide German main-channel catalogue.
+REGIONAL_GUIDE_IDS = {
+    "ndr fs nds": "ndr", "wdr duisburg": "wdr", "wdr hd duisburg": "wdr",
+    "mdr thüringen": "mdr", "rbb berlin": "rbb", "br fernsehen süd": "br",
+    "swr bw": "swr", "hr-fernsehen": "hr",
+}
+
 
 def normalize(value):
     return " ".join(unicodedata.normalize("NFKC", str(value or "")).casefold().split())
@@ -18,11 +26,11 @@ def select_programme(payload, name, now):
     if not key:
         return None
     exact = [ch for ch in channels if normalize(ch.get("name")) == key]
+    regional_match = False
     if not exact:
         neutral = re.sub(r"\s+(?:hd|sd|uhd|4k)$", "", key)
-        if neutral == key:
-            return None
-        exact = [ch for ch in channels if normalize(ch.get("name")) == neutral]
+        if neutral != key:
+            exact = [ch for ch in channels if normalize(ch.get("name")) == neutral]
     # TV Guide returns main stations and country-prefixed personal copies
     # in the same response. Collapse only aliases of the SAME source.
     def identity(channel):
@@ -34,6 +42,12 @@ def select_programme(payload, name, now):
         if ":" in channel_id:
             return tuple(channel_id.split(":", 1))
         return str(payload.get("country") or ""), channel_id
+
+    if not exact:
+        canonical = REGIONAL_GUIDE_IDS.get(re.sub(r"\s+(?:hd|sd|uhd|4k)$", "", key))
+        if canonical:
+            exact = [ch for ch in channels if identity(ch) == ("de", canonical)]
+            regional_match = bool(exact)
 
     groups = {}
     for channel in exact:
@@ -55,7 +69,13 @@ def select_programme(payload, name, now):
                                              "programme_end": end.isoformat(), "guide_channel_id": aliases[0].get("id")})
             except (KeyError, TypeError, ValueError):
                 continue
-    return next(iter(matches.values())) if len(matches) == 1 else None
+    if len(matches) != 1:
+        return None
+    result = next(iter(matches.values()))
+    if regional_match:
+        # General broadcaster schedule may differ during local windows.
+        result["guide_match"] = "regional_catalogue"
+    return result
 
 
 

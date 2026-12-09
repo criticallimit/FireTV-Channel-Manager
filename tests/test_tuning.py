@@ -1015,3 +1015,27 @@ class ProgrammeAliasTests(unittest.TestCase):
         payload = self.payload()
         payload["channels"][1]["programs"][0]["title"] = "Other programme"
         self.assertIsNone(select_programme(payload, "VOX HD", now))
+
+
+class RegionalProgrammeTests(unittest.TestCase):
+    def test_native_ndr_matches_german_catalogue_id_only(self):
+        from datetime import datetime
+        from fcm_test.programme import select_programme
+        now = datetime.fromisoformat("2026-12-09T15:15:00+01:00")
+        item = {"title": "Testsendung", "start": "2026-12-09T15:00:00+01:00",
+                "end": "2026-12-09T16:00:00+01:00"}
+        payload = {"country":"de","channels":[{"id":"ndr","name":"NDR","programs":[item]},
+                  {"id":"de:ndr","source_country":"de","source_channel_id":"ndr","name":"NDR","programs":[dict(item)]}]}
+        result = select_programme(payload,"NDR FS NDS HD",now)
+        self.assertEqual(result["title"],"Testsendung")
+        self.assertEqual(result["guide_match"],"regional_catalogue")
+        self.assertIsNone(select_programme(payload,"NDR FS HH HD",now))
+        payload["channels"].append({"id":"regional","name":"NDR FS NDS HD",
+                                    "programs":[{**item,"title":"Regional"}]})
+        self.assertEqual(select_programme(payload,"NDR FS NDS HD",now)["title"],"Regional")
+        payload["channels"].pop()
+        payload["channels"][1]["programs"][0]["title"]="Conflicting"
+        self.assertIsNone(select_programme(payload,"NDR FS NDS HD",now))
+        payload["country"]="at"
+        payload["channels"]=[{"id":"ndr","name":"NDR","programs":[item]}]
+        self.assertIsNone(select_programme(payload,"NDR FS NDS HD",now))

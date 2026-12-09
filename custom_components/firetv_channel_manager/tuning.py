@@ -159,22 +159,31 @@ async def tune_number(manager, number):
         return await tune_verified(manager, number, matches[0][4], None)
 
 
-def fast_tune_command(number):
-    """Check power and Live TV, then send all digits in one ADB call."""
-    numeric_command(number)
-    keys = " && sleep 0.15 && ".join("input keyevent KEYCODE_" + d for d in str(number))
+def live_tv_guard():
+    """Same existing power/foreground check for both command transports."""
     return (
         "if ! dumpsys power | grep -qE 'mWakefulness=(Awake|Dreaming)'; then echo TV_OFF; "
         "elif ! dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' "
         "| grep -qE 'com\\.amazon\\.tv\\.livetv/\\.TvChannelsPlayerActivity(Alias)?([[:space:]}]|$)'; "
-        "then echo NOT_LIVE_TV; else " + keys + " && echo SENT; fi"
+        "then echo NOT_LIVE_TV; else "
     )
+
+
+def fast_tune_command(number):
+    """Check power and Live TV, then send all digits in one ADB call."""
+    numeric_command(number)
+    keys = " && sleep 0.15 && ".join("input keyevent KEYCODE_" + d for d in str(number))
+    return live_tv_guard() + keys + " && echo SENT; fi"
 
 
 async def tune_verified(manager, number, name, channel_id):
     """Use a verified channel list; acknowledge key dispatch, not playback."""
     if manager.cancel:
         raise HomeAssistantError("Senderwahl abgebrochen.")
+    numeric_command(number)
+    https = getattr(manager, "remote_number_https", None)
+    if https is not None and await https(number):
+        return {"sent": True, "channel_id": channel_id, "number": number, "name": name}
     result = await manager.command(fast_tune_command(number))
     lines = result.splitlines()
     if "TV_OFF" in lines:
