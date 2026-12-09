@@ -1316,7 +1316,7 @@ class StateConditionalProbeTests(unittest.TestCase):
                 for power, activity, expected in (
                     ("Asleep", "launcher", ["power", "date"]),
                     ("Dozing", "launcher", ["power", "date"]),
-                    ("Awake", "com.amazon.tv.launcher/.Main", ["power", "activity"]),
+                    ("Awake", "com.amazon.tv.launcher/.Main", ["power", "activity", "date"]),
                     ("Awake", "com.amazon.tv.livetv/.TvChannelsPlayerActivity t7082",
                      ["power", "activity", "tv_input", "date", "pidof", "logcat"]),
                     ("Awake", "com.amazon.tv.livetv/.TvChannelsPlayerActivityAlias}",

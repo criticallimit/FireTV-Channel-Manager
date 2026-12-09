@@ -5,6 +5,7 @@ import logging
 import re
 import wakeonlan
 from pathlib import Path
+from time import monotonic
 from homeassistant.exceptions import HomeAssistantError
 from .traffic import TrafficCounters
 
@@ -101,6 +102,13 @@ class DirectADB:
         self.signer = None
         self.lock = asyncio.Lock()
         self.traffic = TrafficCounters()
+        self.events_enabled = False
+        self.event_capable = False
+        self.event_stream = None
+        self.event_retry_at = 0.0
+        self.event_lost = None
+        self.event_failures = 0
+        self.event_bytes = 0
 
     async def _connect(self):
         if self.device is not None and self.device.available:
@@ -112,14 +120,48 @@ class DirectADB:
             async with key_lock:
                 self.signer = await self.hass.async_add_executor_job(
                     load_signer, self.hass.config.path(".storage", "firetv_channel_manager_keys"))
-        self.device = AdbDeviceTcpAsync(self.host, ADB_PORT, default_transport_timeout_s=5)
+        self.event_capable = self.events_enabled and monotonic() >= self.event_retry_at
+        if self.event_capable:
+            from .event_transport import event_device
+            self.device = event_device(self.host, ADB_PORT)
+        else:
+            self.device = AdbDeviceTcpAsync(self.host, ADB_PORT, default_transport_timeout_s=5)
         connected = await self.device.connect(rsa_keys=[self.signer],
                                               transport_timeout_s=5, auth_timeout_s=30,
                                               read_timeout_s=10)
         if not connected:
             raise HomeAssistantError("ADB-Verbindung nicht autorisiert.")
 
+    def _event_failed(self):
+        self.event_retry_at = monotonic() + 120
+        self.event_failures += 1
+        if self.event_lost is not None:
+            self.event_lost()
+
+    async def start_events(self, on_ready, on_line, on_lost):
+        # Only attach to a successful existing connection, never wake the TV.
+        from .event_stream import NativeEventStream
+        async with self.lock:
+            if not self.events_enabled or self.device is None or not self.device.available:
+                return
+            if not self.event_capable or self.event_stream is not None:
+                return
+            self.event_lost = on_lost
+            self.event_stream = NativeEventStream(self.device, on_ready, on_line, self._event_failed)
+            self.event_stream.start()
+
     async def _close(self):
+        stream, self.event_stream = self.event_stream, None
+        if stream is not None:
+            await stream.stop()
+            self.event_bytes += stream.bytes
+            # The next snapshot must invalidate stream evidence, including
+            # when a normal control command rather than the stream fails.
+            if not stream.stopping:
+                raise AssertionError("Stream not stopped")
+            if self.event_lost is not None and self.event_retry_at <= monotonic():
+                self._event_failed()
+        self.event_capable = False
         device, self.device = self.device, None
         if device is not None:
             try:
@@ -140,6 +182,10 @@ class DirectADB:
             stage = "connect"
             try:
                 async with asyncio.timeout(45):
+                    # A stream may have ended while idle. Never reuse that
+                    # connection after a possibly partial packet read.
+                    if self.event_stream is not None and self.event_stream.task.done():
+                        await self._close()
                     await self._connect()
                     stage = "shell"
                     self.traffic.shell_started(measurement, command)

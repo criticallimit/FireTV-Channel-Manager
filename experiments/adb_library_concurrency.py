@@ -18,25 +18,13 @@ from tempfile import TemporaryDirectory
 from adb_mux_lab import frame, read_packet
 
 
-class SplitWriteExperiment(_AdbIOManagerAsync):
-    def __init__(self, transport):
-        super().__init__(transport)
-        self.write_lock = asyncio.Lock()
-
-    async def send(self, msg, adb_info):
-        # Keep the existing packet reader, routing, framing and handshake.
-        # This is deliberately not yet a production implementation.
-        async with self.write_lock:
-            await self._send(msg, adb_info)
-
-
-class EOFTransport(TcpTransportAsync):
-    """Avoid a spinning reader on EOF with an unlimited idle-stream timeout."""
-    async def bulk_read(self, numbytes, transport_timeout_s):
-        data = await super().bulk_read(numbytes, transport_timeout_s)
-        if not data:
-            raise ConnectionError("ADB peer disconnected")
-        return data
+# Exercise the candidate adapter itself rather than a duplicate implementation.
+import sys
+import types
+pkg = types.ModuleType("fcm_research")
+pkg.__path__ = [str(Path(__file__).resolve().parents[1] / "custom_components/firetv_channel_manager")]
+sys.modules.setdefault("fcm_research", pkg)
+from fcm_research.event_transport import SplitWriteIO as SplitWriteExperiment, EOFTransport
 
 
 class Peer:

@@ -63,7 +63,7 @@ _PROBE_PREFIX = (
     "echo FCM_TUNER; if [ \"$L\" = 1 ]; then dumpsys tv_input | sed -n '/sessionStateMap:/,/mainSessionToken:/p' | "
     "grep -E 'SessionState@|inputId:|sessionId:|callingPid:|sessionToken:|mainSessionToken:|currentChannel(Name|Number|Uri):' | head -n 60; fi; "
     "echo FCM_MEDIA; if [ \"$L\" = 1 ]; then date +%s; pidof com.amazon.tv.livetv; "
-    "elif printf '%s\\n' \"$P\" | grep -Eq 'mWakefulness=(Asleep|Dozing)'; then date +%s; fi; "
+    "elif printf '%s\\n' \"$P\" | grep -Eq 'mWakefulness=(Awake|Asleep|Dozing)'; then date +%s; fi; "
 )
 
 _LOG_FILTER = "tvsdk_HbbTvTisSession.*onChannelChanged|StationTuner.*Tune to"

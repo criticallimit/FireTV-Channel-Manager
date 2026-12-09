@@ -7,6 +7,8 @@ on:
       - 'experiments/adb_mux_lab.py'
       - 'experiments/event_policy_lab.py'
       - 'experiments/event_end_to_end.py'
+      - 'custom_components/firetv_channel_manager/**'
+      - 'tests/**'
       - '.github/workflows/research-adb.yml'
   workflow_dispatch:
 permissions:
@@ -16,8 +18,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: python -m pip install 'adb-shell[async]==0.4.4'
+      - run: python -m pip install 'adb-shell[async]==0.4.4' voluptuous aiohttp 'wakeonlan==3.3.0'
       - run: python experiments/adb_mux_lab.py
       - run: python experiments/adb_library_concurrency.py
       - run: python experiments/event_policy_lab.py
       - run: python experiments/event_end_to_end.py
+      - run: python -m compileall -q custom_components
+      - run: python -m unittest discover -s tests -p test_tuning.py -v
+      - run: python -m unittest discover -s tests -p test_standalone.py -v
+      - run: python tests/verify_power.py
+      - run: python tests/verify_usb.py
+      - run: python tests/verify_turnstile.py

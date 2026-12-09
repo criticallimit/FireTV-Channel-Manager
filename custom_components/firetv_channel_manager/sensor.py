@@ -12,6 +12,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity, DataUpda
 from .playback import PlaybackReader
 from .programme import CurrentProgrammeReader, ProgrammeSchedule
 from .followup import ControlFollowup
+from .event_policy import EventPolicy, EventRefresh
 
 DOMAIN = "firetv_channel_manager"
 SCAN_INTERVAL = timedelta(seconds=15)
@@ -55,6 +56,17 @@ class PlaybackCoordinator(DataUpdateCoordinator):
         self.snapshot_failures = 0
         self.snapshot_off = 0
         self.snapshot_non_live = 0
+        self.event_policy = EventPolicy()
+        self.event_closed = False
+        self.event_attach_task = None
+        self.event_refresh = EventRefresh(
+            policy=self.event_policy, refresh=self.async_refresh,
+            idle=self._wait_for_manager, spawn=lambda coro: entry.async_create_background_task(
+                hass, coro, name=f"{self.name}_event_refresh"),
+        )
+        if manager.transport is not None:
+            manager.transport.events_enabled = True
+        entry.async_on_unload(self.close_events)
         self.manager.traffic_coordinator = self
         self.manager.power_refresh = self.request_power_refresh
         self.control_followup = ControlFollowup(
@@ -65,6 +77,44 @@ class PlaybackCoordinator(DataUpdateCoordinator):
         )
         self.manager.channel_followup = self.control_followup.request
         entry.async_on_unload(self.control_followup.close)
+
+    async def _wait_for_manager(self):
+        async with self.manager.lock:
+            pass
+
+    def close_events(self):
+        self.event_closed = True
+        self.event_refresh.close()
+
+    def _event_ready(self, epoch):
+        if not self.event_closed:
+            self.event_policy.stream_ready(epoch)
+            self.event_refresh.request()
+
+    def _event_line(self, line):
+        if not self.event_closed and self.event_policy.event(line):
+            self.event_refresh.request()
+
+    def _event_lost(self):
+        if self.event_closed:
+            return
+        self.event_policy.stream_lost()
+        self.update_interval = playback_interval(getattr(self.manager, "playback_report", {}))
+        # Never reconnect solely to revive a stream during standby.
+        if self.event_policy.mode == "off":
+            self.event_policy.take_request()
+        else:
+            self.event_refresh.request()
+
+    def _ensure_events(self, report):
+        transport = self.manager.transport
+        if (self.event_closed or transport is None or report.get("status") not in
+                ("live_tv", "unknown_channel", "not_live_tv", "not_broadcast")):
+            return
+        if self.event_attach_task is None or self.event_attach_task.done():
+            self.event_attach_task = self.config_entry.async_create_background_task(
+                self.hass, transport.start_events(self._event_ready, self._event_line, self._event_lost),
+                name=f"{self.name}_event_attach")
 
     def _schedule_programme(self, when, fire):
         @callback
@@ -85,7 +135,16 @@ class PlaybackCoordinator(DataUpdateCoordinator):
             report = await self.reader.read()
             if report.get("status") == "busy":
                 self.snapshot_busy += 1
-            self.update_interval = playback_interval(report)
+            if report.get("status") != "busy":
+                clock = self.reader.last_device_clock
+                if clock is not None:
+                    self.event_policy.snapshot(report, self.reader.tracker.last_event, clock)
+                else:
+                    self.event_policy.invalidate()
+                self.update_interval = timedelta(seconds=self.event_policy.interval) if clock is not None else playback_interval(report)
+                self._ensure_events(report)
+            else:
+                self.update_interval = playback_interval(report)
             if report.get("status") == "off":
                 self.snapshot_off += 1
             elif report.get("status") in ("not_live_tv", "not_broadcast"):
@@ -95,6 +154,7 @@ class PlaybackCoordinator(DataUpdateCoordinator):
             return report
         except (HomeAssistantError, OSError, ValueError) as exc:
             self.snapshot_failures += 1
+            self.event_policy.invalidate()
             # If last confirmed off, retain the slow retry cadence on loss of
             # ADB, without reporting the failed read as a confirmed off state.
             self.update_interval = (STANDBY_INTERVAL

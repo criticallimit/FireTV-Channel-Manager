@@ -68,6 +68,13 @@ def _register_tune_service(hass):
                 "control_followup_expired": coordinator.control_followup.expired,
                 "snapshot_off": coordinator.snapshot_off,
                 "snapshot_non_live": coordinator.snapshot_non_live,
+                "event_stream_ready": coordinator.event_policy.ready,
+                "event_confirmed_tuner": len(coordinator.event_policy.confirmed),
+                "event_confirmed_lifecycle": sorted(coordinator.event_policy.transitions),
+                "event_misses": coordinator.event_policy.misses,
+                "event_stream_failures": manager.transport.event_failures,
+                "event_stream_response_bytes": (manager.transport.event_bytes +
+                    (manager.transport.event_stream.bytes if manager.transport.event_stream else 0)),
                 "active_poll_interval_seconds": 15,
                 "standby_poll_interval_seconds": 60,
             }
@@ -182,8 +189,12 @@ async def async_setup_entry(hass, entry):
 async def async_unload_entry(hass, entry):
     if await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
         manager = hass.data[DOMAIN].pop(entry.entry_id, None)
-        if manager and manager.transport is not None:
-            await manager.transport.close()
+        if manager:
+            coordinator = getattr(manager, "traffic_coordinator", None)
+            if coordinator is not None:
+                coordinator.close_events()
+            if manager.transport is not None:
+                await manager.transport.close()
         if not hass.data[DOMAIN]:
             hass.services.async_remove(DOMAIN, "tune_channel")
             hass.services.async_remove(DOMAIN, "inspect_channel_overview")

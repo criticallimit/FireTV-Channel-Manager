@@ -152,6 +152,8 @@ async def inspect_event_stream(manager, *, heartbeat=False):
     async with control_access(manager):
         async with transport.lock:
             try:
+                if getattr(transport, "event_stream", None) is not None:
+                    return {"supported": False, "reason": "production_event_stream_active"}
                 async with asyncio.timeout(45):
                     await transport._connect()
                 return await _inspect_device(transport.device, heartbeat=heartbeat)
