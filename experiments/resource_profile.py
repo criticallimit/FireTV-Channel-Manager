@@ -13,6 +13,7 @@ import hashlib
 import io
 import json
 import pstats
+import sys
 import time
 import tracemalloc
 
@@ -91,7 +92,23 @@ async def measure(count, standby):
                 retained.append(current-base)
         finally:
             tracemalloc.stop()
+        # The warm allocation windows exclude memory already allocated
+        # before tracemalloc.start(). Count the retained cache separately,
+        # including its immutable rows and encoded-content signature.
+        def deep_size(value, seen):
+            if id(value) in seen:
+                return 0
+            seen.add(id(value))
+            size = sys.getsizeof(value)
+            if isinstance(value, dict):
+                size += sum(deep_size(k,seen)+deep_size(v,seen) for k,v in value.items())
+            elif isinstance(value,(tuple,list,set)):
+                size += sum(deep_size(x,seen) for x in value)
+            return size
+        cache = getattr(c.reader,"list_cache",None)
+        retained_cache_bytes = deep_size(vars(cache),set()) if cache is not None else 0
         result = {
+            "retained_cache_estimated_bytes": retained_cache_bytes,
             "fixture_channels": count, "mode": "standby" if standby else "live_tv",
             "snapshots_per_cpu_window": COUNT,
             "process_cpu_ms_per_snapshot": round(cpu*1000/COUNT,4),

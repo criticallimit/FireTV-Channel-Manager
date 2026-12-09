@@ -118,6 +118,61 @@ async def session(*, standby=False, epg_boundary=None, stored_data=None):
 
 
 class CoreTests(unittest.IsolatedAsyncioTestCase):
+    async def test_playback_cache_remaps_verified_list_and_clears_on_standby(self):
+        import base64
+        import hashlib
+        from fcm_ha_core import tuning
+        async with session() as (hass,entry,tv,transport,c,changes,calls):
+            await eventually(lambda: c.event_policy.ready and c.event_refresh.task is not None
+                             and c.event_refresh.task.done())
+            cache = c.reader.list_cache
+            original = await c.manager.store.async_load()
+            self.assertEqual(c.data["number"],2)
+            self.assertTrue(cache.rows)
+            with patch.object(tuning,"verified_rows",wraps=tuning.verified_rows) as validate:
+                await c.async_refresh()
+                self.assertEqual(validate.call_count,0)
+                data = await c.manager.store.async_load()
+                raw = base64.b64decode(data["last_verification"]["actual_base64"])
+                self.assertIn(b",2,,",raw)
+                raw = raw.replace(b",2,,",b",22,,")
+                digest = hashlib.sha256(raw).hexdigest()
+                data["staged"] = {"sha256":digest}
+                data["last_verification"] = dict(data["last_verification"],
+                    actual_base64=base64.b64encode(raw).decode(),sha256=digest,expected_sha256=digest)
+                await c.manager.store.async_save(data)
+                await c.async_refresh()
+                self.assertEqual(c.data["name"],"ZDF HD")
+                self.assertEqual(c.data["number"],22)
+                self.assertEqual(validate.call_count,1)
+                # Same hash but corrupted actual payload: no stale mapping.
+                bad = dict(data,last_verification=dict(data["last_verification"],actual_base64="AAAA"))
+                await c.manager.store.async_save(bad)
+                await c.async_refresh()
+                self.assertIsNone(c.data["number"])
+                self.assertFalse(cache.rows)
+                await c.manager.store.async_save(original)
+                await c.async_refresh()
+                self.assertEqual(c.data["number"],2)
+                self.assertEqual(validate.call_count,3)
+                # Confirmed standby must release the complete inventory.
+                tv.t = 1
+                tv.power = "Asleep"
+                await tv.event((lifecycle(1,"power_screen_state","0")+"\n").encode())
+                await eventually(lambda: c.data.get("status")=="off")
+                self.assertFalse(cache.rows)
+                self.assertIsNone(cache.key)
+                await c.async_refresh()
+                self.assertEqual(validate.call_count,3)
+                tv.t = 2
+                tv.power = "Awake"
+                tv.history.append(native(2,"VOX HD"))
+                await tv.event((lifecycle(2,"power_screen_state","1")+"\n"+tv.history[-1]+"\n").encode())
+                await eventually(lambda: c.data.get("number")==8)
+                self.assertEqual(validate.call_count,4)
+                self.assertTrue(cache.rows)
+
+
     async def test_sync_and_restore_isolate_maintenance_and_resume_events(self):
         async with session() as (hass, entry, tv, transport, c, changes, calls):
             await eventually(lambda: c.event_policy.ready and c.event_refresh.task is not None
