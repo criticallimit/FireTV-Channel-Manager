@@ -62,6 +62,8 @@ class PlaybackCoordinator(DataUpdateCoordinator):
         self.event_attach_task = None
         self.event_confirmation_task = None
         self.event_control_lock = asyncio.Lock()
+        self.snapshot_finished = asyncio.Event()
+        self.snapshot_finished.set()
         self.event_refresh = EventRefresh(
             policy=self.event_policy, refresh=self._refresh_from_event,
             idle=self._wait_for_manager, spawn=lambda coro: entry.async_create_background_task(
@@ -95,6 +97,9 @@ class PlaybackCoordinator(DataUpdateCoordinator):
         # Recheck after the event refresh finishes, not just before queuing.
         # Never discard pending native events or cancel an active device read.
         async with self.event_control_lock:
+            # A regular coordinator read may already be running outside this lock.
+            # Reuse its confirmed result, but never suppress a later native event.
+            await self.snapshot_finished.wait()
             if self.event_closed or not needs_read():
                 return False
             await self.async_refresh()
@@ -177,6 +182,13 @@ class PlaybackCoordinator(DataUpdateCoordinator):
             self.hass, self.async_refresh(), name=f"{self.name}_power_refresh")
 
     async def _async_update_data(self):
+        self.snapshot_finished.clear()
+        try:
+            return await self._read_snapshot()
+        finally:
+            self.snapshot_finished.set()
+
+    async def _read_snapshot(self):
         self.snapshot_attempts += 1
         try:
             standby_only = (
