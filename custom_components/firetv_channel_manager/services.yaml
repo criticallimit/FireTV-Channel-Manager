@@ -173,3 +173,9 @@ inspect_event_stream:
       name: Fire-TV-IP (optional bei einem Gerät)
       selector:
         text:
+    heartbeat:
+      name: Test mit kurzem Lebenszeichen
+      description: Aktiviert ausschließlich während dieser Diagnose ein minimales Lebenszeichen pro Sekunde. Keine zusätzlichen Statusabfragen.
+      default: false
+      selector:
+        boolean:

@@ -41,7 +41,7 @@ def _register_tune_service(hass):
         return await inspect_playback(get_manager(call))
 
     async def handle_inspect_event_stream(call):
-        return await inspect_event_stream(get_manager(call))
+        return await inspect_event_stream(get_manager(call), heartbeat=call.data.get("heartbeat", False))
 
     async def handle_inspect_tuner_log(call):
         return await inspect_tuner_log(get_manager(call))
@@ -114,7 +114,7 @@ def _register_tune_service(hass):
     )
     hass.services.async_register(
         DOMAIN, "inspect_event_stream", handle_inspect_event_stream,
-        schema=vol.Schema({vol.Optional("host"): str}),
+        schema=vol.Schema({vol.Optional("host"): str, vol.Optional("heartbeat", default=False): bool}),
         supports_response=SupportsResponse.ONLY,
     )
     hass.services.async_register(

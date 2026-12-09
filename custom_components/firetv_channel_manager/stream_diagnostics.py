@@ -17,7 +17,17 @@ STREAM_COMMAND = (
 )
 
 
-async def _inspect_device(device):
+# Only an optional, bounded experiment. Each heartbeat is two payload bytes.
+# The finite loop also ends if the client disconnects; no installed TV process.
+HEARTBEAT_STREAM_COMMAND = (
+    "echo FCM_STREAM_START:$(date +%s); "
+    "(i=0; while [ \"$i\" -lt 20 ]; do sleep 1; echo H; i=$((i+1)); done) & hb=$!; "
+    "timeout 20 logcat -T 1 -v epoch -s tvsdk_HbbTvTisSession:I StationTuner:I 2>/dev/null; "
+    "rc=$?; kill \"$hb\" 2>/dev/null; wait \"$hb\" 2>/dev/null; echo FCM_STREAM_EXIT:$rc"
+)
+
+
+async def _inspect_device(device, *, heartbeat=False):
     # Preflight a bounded shell utility before launching the listener.
     async def shell(command):
         return await device.shell(command, transport_timeout_s=27,
@@ -30,7 +40,8 @@ async def _inspect_device(device):
     ready = asyncio.Event()
     events = []
     info = {"device_epoch": None, "stream_exit_code": None,
-            "stream_elapsed_ms": None, "response_utf8_bytes": 0}
+            "stream_elapsed_ms": None, "response_utf8_bytes": 0,
+            "heartbeat_count": 0}
     stream_finished = None
 
     async def stream():
@@ -38,7 +49,8 @@ async def _inspect_device(device):
         buffer = b""
         try:
             async with aclosing(device.streaming_shell(
-                    STREAM_COMMAND, transport_timeout_s=27,
+                    HEARTBEAT_STREAM_COMMAND if heartbeat else STREAM_COMMAND,
+                    transport_timeout_s=27,
                     read_timeout_s=28, decode=False)) as chunks:
                 async for chunk in chunks:
                     info["response_utf8_bytes"] += len(chunk)
@@ -50,6 +62,9 @@ async def _inspect_device(device):
                         if len(raw) > 32768:
                             continue
                         line = raw.decode("utf-8", errors="replace").strip()
+                        if line == "H" and heartbeat:
+                            info["heartbeat_count"] += 1
+                            continue
                         if line.startswith("FCM_STREAM_START:"):
                             value = line.partition(":")[2]
                             if value.isdigit() and int(value) >= 1000000000:
@@ -119,7 +134,8 @@ async def _inspect_device(device):
     seen = [{k: item[k] for k in keys} for item in events]
     # The reference read occurs after the stream; extra later events may occur.
     return {"supported": True, "duration_seconds_requested": STREAM_SECONDS,
-            "same_adb_transport": True, "stream": info, "events": events,
+            "same_adb_transport": True, "heartbeat_enabled": heartbeat,
+            "stream": info, "events": events,
             "concurrent_read": results[1], "after_stream_ok": after_ok,
             "reference_ok": reference_ok, "reference_events": ref,
             "all_reference_events_received": bool(ref) and reference_ok and
@@ -127,7 +143,7 @@ async def _inspect_device(device):
             "note": "Opt-in test only. Reference follows stream; do not switch after the test interval."}
 
 
-async def inspect_event_stream(manager):
+async def inspect_event_stream(manager, *, heartbeat=False):
     transport = getattr(manager, "transport", None)
     if transport is None:
         raise HomeAssistantError("Direkte ADB-Verbindung erforderlich.")
@@ -138,7 +154,7 @@ async def inspect_event_stream(manager):
             try:
                 async with asyncio.timeout(45):
                     await transport._connect()
-                return await _inspect_device(transport.device)
+                return await _inspect_device(transport.device, heartbeat=heartbeat)
             except asyncio.CancelledError:
                 await transport._close()
                 raise

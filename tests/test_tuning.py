@@ -1248,3 +1248,43 @@ class SharedEventStreamDiagnosticTests(unittest.IsolatedAsyncioTestCase):
         transport._close.assert_awaited_once()
         self.assertFalse(manager.lock.locked())
         self.assertFalse(transport.lock.locked())
+
+
+    async def test_optional_heartbeat_counts_only_markers_and_keeps_same_transport(self):
+        import asyncio
+        from unittest.mock import AsyncMock, patch
+        from fcm_test.stream_diagnostics import inspect_event_stream, HEARTBEAT_STREAM_COMMAND
+        probe_finished = asyncio.Event()
+        async def chunks(command, **kwargs):
+            self.assertEqual(command, HEARTBEAT_STREAM_COMMAND)
+            self.assertIn('sleep 1; echo H;', command)
+            self.assertIn('timeout 20 logcat', command)
+            self.assertIn('kill "$hb"', command)
+            yield b"FCM_STREAM_START:1796749200\nH\n"
+            await probe_finished.wait()
+            yield b"H\nFCM_STREAM_EXIT:124\n"
+        async def shell(command, **kwargs):
+            if command.startswith("timeout"):
+                return "FCM_TIMEOUT_OK"
+            if command == "echo FCM_CONCURRENT_OK":
+                probe_finished.set()
+                return "FCM_CONCURRENT_OK"
+            if command == "echo FCM_AFTER_OK":
+                return "FCM_AFTER_OK"
+            if "logcat" in command:
+                return "FCM_LOG_EXIT:0\n"
+            raise AssertionError(command)
+        device = types.SimpleNamespace(streaming_shell=chunks, shell=AsyncMock(side_effect=shell))
+        transport = types.SimpleNamespace(lock=asyncio.Lock(), device=device,
+            _connect=AsyncMock(), _close=AsyncMock())
+        manager = types.SimpleNamespace(lock=asyncio.Lock(), transport=transport)
+        with patch("fcm_test.stream_diagnostics.PROBE_DELAY_SECONDS", 0):
+            report = await inspect_event_stream(manager, heartbeat=True)
+        self.assertTrue(report["heartbeat_enabled"])
+        self.assertEqual(report["stream"]["heartbeat_count"], 2)
+        self.assertEqual(report["events"], [])
+        self.assertTrue(report["concurrent_read"]["completed_before_stream_end"])
+        self.assertTrue(report["after_stream_ok"])
+        self.assertTrue(report["reference_ok"])
+        transport._connect.assert_awaited_once()
+        transport._close.assert_not_awaited()
