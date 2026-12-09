@@ -58,7 +58,7 @@ async def eventually(predicate, timeout=5):
 
 
 @asynccontextmanager
-async def session(*, standby=False, epg_boundary=None):
+async def session(*, standby=False, epg_boundary=None, stored_data=None):
     with TemporaryDirectory() as directory:
         hass = HomeAssistant(directory)
         entry = ConfigEntry(
@@ -74,7 +74,7 @@ async def session(*, standby=False, epg_boundary=None):
         transport = DirectADB(hass, "192.168.1.20")
         transport.host = "127.0.0.1"
         transport.signer = object()
-        state = verified_data()
+        state = verified_data() if stored_data is None else dict(stored_data)
         calls = []
         async def load():
             return dict(state)

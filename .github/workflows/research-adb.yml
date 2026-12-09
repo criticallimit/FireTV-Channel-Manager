@@ -9,6 +9,7 @@ on:
       - 'experiments/event_end_to_end.py'
       - 'experiments/event_runtime_lifecycle.py'
       - 'experiments/ha_core_runtime.py'
+      - 'experiments/resource_profile.py'
       - 'custom_components/firetv_channel_manager/**'
       - 'tests/**'
       - '.github/workflows/research-adb.yml'
@@ -51,3 +52,4 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           unzip -q firetv_channel_manager.zip -d "$RUNNER_TEMP/fcm-package"
           FCM_PACKAGE_DIR="$RUNNER_TEMP/fcm-package" python experiments/ha_core_runtime.py
+      - run: FCM_PACKAGE_DIR="$RUNNER_TEMP/fcm-package" python experiments/resource_profile.py
