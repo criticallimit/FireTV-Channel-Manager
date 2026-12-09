@@ -611,7 +611,7 @@ class TurnstileExportButton(ButtonEntity):
     _attr_has_entity_name = True
     _attr_should_poll = False
     _attr_entity_category = EntityCategory.DIAGNOSTIC
-    _attr_name = "Turnstile-APK exportieren"
+    _attr_name = "TV-System-APKs exportieren"
     _attr_icon = "mdi:package-down"
 
     def __init__(self, entry, manager):
@@ -621,12 +621,12 @@ class TurnstileExportButton(ButtonEntity):
 
     async def async_press(self):
         try:
-            link = await export_turnstile(self.manager)
-            message = "[Turnstile-APK herunterladen](" + link + ")\n\nEinmaliger Download, 10 Minuten gültig. APK und Prüfsummen im ZIP. Nichts auf dem Fernseher installiert."
+            link = await export_turnstile(self.manager, system=True)
+            message = "[TV-System-APKs herunterladen](" + link + ")\n\nEinmaliger Download, 10 Minuten gültig. APK-Dateien, Prüfsummen und eventuell fehlende Pakete im ZIP. Nichts auf dem Fernseher installiert. Bei Bedarf Link in neuem Tab öffnen (Rechtsklick)."
         except Exception as exc:
             message = "Export fehlgeschlagen: " + str(exc)
             raise HomeAssistantError(message) from exc
         finally:
             persistent_notification.async_create(self.manager.hass, message,
-                title="Fire TV – Turnstile-Export",
+                title="Fire TV – System-Export",
                 notification_id=self.manager.notification_id + "_turnstile")

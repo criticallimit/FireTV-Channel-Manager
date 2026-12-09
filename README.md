@@ -58,3 +58,6 @@ Auf der Geräteseite unter Konfiguration: USB – Dateien anzeigen und USB – A
 
 ### Temporärer Turnstile-Export (Beta.6)
 Auf der Geräteseite unter Diagnose: Turnstile-APK exportieren. Nur bei Betätigung wird das installierte Paket com.amazon.tv.turnstile über die bestehende direkte ADB-Verbindung gelesen, einschließlich etwaiger Split-APKs. SHA-256 und Größe werden geprüft. Die Home-Assistant-Benachrichtigung enthält einen einmaligen, zehn Minuten gültigen signierten ZIP-Download. Keine Installation oder Änderung am TV, kein öffentliches www-Verzeichnis, keine Hintergrundabfrage. Während des Exports ist die bestehende TV-Operationssperre belegt.
+
+### System-APK-Export (Beta.7)
+Die bisherige Diagnose-Schaltfläche verwendet jetzt eine feste Paketliste: com.amazon.tv.devicecontrol, com.amazon.tv.livetv und com.vewd.core.tis. Die vorhandene ADB-Verbindung und der signierte Download werden wiederverwendet. Das ZIP enthält nach Paket getrennte APKs, SHA-256 und Fehler pro Paket; fehlende oder nicht lesbare Pakete verhindern nicht den Export anderer Pakete. Gesamtlimit 128 MiB. Nur manuell, keine Installation, keine weiteren Statusabfragen. Bei Bedarf Link im neuen Tab öffnen.
