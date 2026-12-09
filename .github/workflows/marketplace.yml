@@ -20,13 +20,18 @@ jobs:
       - run: |
           python -m pip install 'adb-shell[async]==0.4.4' voluptuous aiohttp 'wakeonlan==3.3.0'
           python -m compileall -q custom_components
+          python experiments/adb_mux_lab.py
+          python experiments/adb_library_concurrency.py
+          python experiments/event_policy_lab.py
+          python experiments/event_end_to_end.py
+          python experiments/event_runtime_lifecycle.py
           python -m unittest discover -s tests -p test_tuning.py -v
           python -m unittest discover -s tests -p test_standalone.py -v
           python tests/verify_beta_equivalence.py
           python tests/verify_usb.py
           python tests/verify_power.py
           python tests/verify_turnstile.py
-          python -c 'import json; assert json.load(open("custom_components/firetv_channel_manager/manifest.json"))["version"] == "1.2.1-beta.41"'
+          python -c 'import json; assert json.load(open("custom_components/firetv_channel_manager/manifest.json"))["version"] == "1.2.1-beta.42"'
           python - <<'PY'
           import sys, types, runpy
           from collections import Counter
