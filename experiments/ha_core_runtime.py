@@ -418,6 +418,46 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(tv.snapshots,before+2)
             self.assertEqual(tv.keys,0)
 
+    async def test_later_native_event_during_control_read_is_not_discarded(self):
+        async with session() as (hass,entry,tv,transport,c,changes,calls):
+            await eventually(lambda: c.event_policy.ready and c.event_refresh.task is not None
+                             and c.event_refresh.task.done())
+            before = tv.snapshots
+            tv.snapshot_started.clear()
+            tv.snapshot_gate = asyncio.Event()
+            await tv.tune(1,"VOX HD",deliver=False)
+            c.control_followup.request(kind="number",number=8,name="VOX HD")
+            await eventually(lambda: tv.snapshot_started.is_set())
+            # The first snapshot payload was captured before the later event.
+            # It may confirm the original request but cannot prove the later
+            # independent selection, which must receive a fresh snapshot.
+            await tv.tune(2,"RTL HD")
+            await eventually(lambda: c.event_policy.pending)
+            self.assertEqual(tv.snapshots,before+1)
+            tv.snapshot_gate.set()
+            await eventually(lambda: c.data.get("number")==3)
+            await eventually(lambda: c.control_followup.task.done()
+                             and c.event_refresh.task.done())
+            self.assertEqual(tv.snapshots,before+2)
+            self.assertEqual(c.control_followup.reads,1)
+            self.assertEqual(c.control_followup.confirmed,1)
+            self.assertEqual(tv.keys,0)
+
+    async def test_missing_native_event_still_gets_control_confirmation(self):
+        async with session() as (hass,entry,tv,transport,c,changes,calls):
+            await eventually(lambda: c.event_policy.ready and c.event_refresh.task is not None
+                             and c.event_refresh.task.done())
+            before = tv.snapshots
+            await tv.tune(1,"VOX HD",deliver=False)
+            c.control_followup.request(kind="number",number=8,name="VOX HD")
+            await eventually(lambda: c.control_followup.task.done())
+            self.assertEqual(c.data.get("number"),8)
+            self.assertEqual(tv.snapshots,before+1)
+            self.assertEqual(c.control_followup.reads,1)
+            self.assertEqual(c.control_followup.confirmed,1)
+            self.assertEqual(c.control_followup.expired,0)
+            self.assertEqual(tv.keys,0)
+
     async def test_real_epg_boundary_does_not_query_tv(self):
         boundary = datetime.now(timezone.utc) + timedelta(seconds=3)
         async with session(epg_boundary=boundary) as (hass, entry, tv, transport, c, changes, calls):

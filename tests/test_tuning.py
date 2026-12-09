@@ -1418,6 +1418,52 @@ class ControlFollowupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((f.requests,f.reads,f.confirmed,f.expired),(1,0,1,0))
         refresh.assert_not_awaited()
 
+    async def test_superseded_queued_control_is_not_dispatched(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from fcm_test.followup import ControlFollowup
+        report = {"status":"live_tv","name":"ZDF HD","number":2}
+        queued, release = asyncio.Event(), asyncio.Event()
+        dispatches = []
+        async def guarded(predicate):
+            if not queued.is_set():
+                queued.set()
+                await release.wait()
+            if not predicate():
+                return False
+            dispatches.append("read")
+            report.update(name="VOX HD",number=8)
+            return True
+        f = ControlFollowup(refresh=AsyncMock(),refresh_if=guarded,
+            observed=lambda:report,spawn=asyncio.create_task,sleep=AsyncMock())
+        f.request(kind="number",number=3,name="RTL HD")
+        await queued.wait()
+        worker = f.task
+        f.request(kind="number",number=8,name="VOX HD")
+        release.set()
+        await worker
+        self.assertEqual(dispatches,["read"])
+        self.assertEqual((f.requests,f.reads,f.confirmed,f.expired),(2,1,1,0))
+
+    async def test_queued_control_expires_without_late_read(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from fcm_test.followup import ControlFollowup, DEADLINE_SECONDS
+        report = {"status":"live_tv","name":"ZDF HD","number":2}
+        now = [0.0]
+        async def guarded(predicate):
+            now[0] = DEADLINE_SECONDS + 1
+            self.assertFalse(predicate())
+            return False
+        refresh = AsyncMock()
+        f = ControlFollowup(refresh=refresh,refresh_if=guarded,
+            observed=lambda:report,spawn=asyncio.create_task,
+            sleep=AsyncMock(),clock=lambda:now[0])
+        f.request(kind="channel_up")
+        await f.task
+        self.assertEqual((f.requests,f.reads,f.confirmed,f.expired),(1,0,0,1))
+        refresh.assert_not_awaited()
+
     async def test_no_confirmation_is_bounded_and_never_resends(self):
         import asyncio
         from unittest.mock import AsyncMock
