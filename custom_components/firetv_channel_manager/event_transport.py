@@ -32,3 +32,13 @@ def event_device(host, port):
     device = AdbDeviceAsync(transport, default_transport_timeout_s=None)
     device._io_manager = SplitWriteIO(transport)
     return device
+
+
+def sequential_device(host, port):
+    """Stock ADB I/O manager, with EOF detection and the original timeout.
+
+    adb-shell 0.4.4 loops on empty reads until its read deadline. Treat a closed
+    socket as a connection error before that loop can block the HA event loop.
+    No packet routing or concurrent writes are used on this path.
+    """
+    return AdbDeviceAsync(EOFTransport(host, port), default_transport_timeout_s=5)

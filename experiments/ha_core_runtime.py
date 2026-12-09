@@ -9,6 +9,7 @@ import os
 import sys
 import types
 import unittest
+from time import monotonic
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -167,8 +168,10 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
                 await manager.command("input keyevent 166 && echo SENT")
             manager.synchronize = sync
             from homeassistant.exceptions import HomeAssistantError
-            with self.assertRaises(HomeAssistantError):
+            start = monotonic()
+            with self.assertRaisesRegex(HomeAssistantError, "ConnectionError"):
                 await run_operation(manager, "transfer")
+            self.assertLess(monotonic() - start, 2, "EOF must not block the HA loop")
             self.assertEqual(tv.keys, 1)
             self.assertFalse(transport.maintenance_active)
             self.assertTrue(any("Sicherung gestoppt" in message for message in messages))
@@ -178,6 +181,41 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(tv.keys, 1)
             self.assertTrue(transport.event_capable)
 
+
+    async def test_maintenance_tcp_timeout_recovers_without_replaying(self):
+        # Actual adb-shell TcpTimeoutException, from a peer which ACKs OPEN
+        # but never sends its shell result. Keep the production five-second
+        # transport timeout instead of injecting an exception.
+        async with session() as (hass, entry, tv, transport, c, changes, calls):
+            await eventually(lambda: c.event_policy.ready and c.event_refresh.task is not None
+                             and c.event_refresh.task.done())
+            manager = c.manager
+            messages = []
+            manager.notify = messages.append
+            async def sync(*, original):
+                self.assertTrue(transport.maintenance_active)
+                self.assertFalse(transport.event_capable)
+                self.assertIsNone(transport.event_stream)
+                tv.stall_on_key = True
+                await manager.command("input keyevent 166 && echo SENT")
+            manager.synchronize = sync
+            from homeassistant.exceptions import HomeAssistantError
+            start = monotonic()
+            with self.assertRaisesRegex(HomeAssistantError, "TcpTimeoutException"):
+                await run_operation(manager, "transfer")
+            elapsed = monotonic() - start
+            self.assertGreaterEqual(elapsed, 4.5)
+            self.assertLess(elapsed, 9)
+            self.assertEqual(tv.keys, 1)
+            self.assertFalse(transport.maintenance_active)
+            self.assertTrue(any("TcpTimeoutException" in message for message in messages))
+            self.assertEqual(transport.traffic.snapshot()["error_types_by_stage"]["shell"].get(
+                "TcpTimeoutException"), 1)
+            tv.stall_on_key = False
+            await eventually(lambda: c.event_policy.ready and c.event_refresh.task is not None
+                             and c.event_refresh.task.done())
+            self.assertEqual(tv.keys, 1)
+            self.assertTrue(transport.event_capable)
 
     async def test_real_service_registry_keeps_maintenance_without_retired_diagnostics(self):
         # Load the actual package entry point from the same directory as the

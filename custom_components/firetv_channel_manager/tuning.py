@@ -4,7 +4,6 @@ import base64
 import csv
 import hashlib
 import io
-import re
 from time import monotonic
 
 from homeassistant.exceptions import HomeAssistantError

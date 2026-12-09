@@ -115,7 +115,7 @@ class DirectADB:
     async def _connect(self):
         if self.device is not None and self.device.available:
             return
-        from adb_shell.adb_device_async import AdbDeviceTcpAsync
+        from .event_transport import event_device, sequential_device
         if self.signer is None:
             # One key per HA installation; serialize key creation.
             key_lock = self.hass.data.setdefault("firetv_channel_manager_key_lock", asyncio.Lock())
@@ -126,10 +126,9 @@ class DirectADB:
         self.event_capable = (self.events_enabled and not self.maintenance_active
                               and monotonic() >= self.event_retry_at)
         if self.event_capable:
-            from .event_transport import event_device
             self.device = event_device(self.host, ADB_PORT)
         else:
-            self.device = AdbDeviceTcpAsync(self.host, ADB_PORT, default_transport_timeout_s=5)
+            self.device = sequential_device(self.host, ADB_PORT)
         connected = await self.device.connect(rsa_keys=[self.signer],
                                               transport_timeout_s=5, auth_timeout_s=30,
                                               read_timeout_s=10)
