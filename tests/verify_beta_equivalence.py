@@ -24,7 +24,7 @@ from fcm_verify import guide_sync as new
 from fcm_verify import tuning
 
 old = types.ModuleType("old_guide")
-source = subprocess.check_output(["git", "show", "v1.2.1-beta.1:custom_components/firetv_channel_manager/guide_sync.py"], cwd=root, text=True)
+source = subprocess.check_output(["git", "show", "89211e8d9bade1509f00af878f92267aaa45ab23:custom_components/firetv_channel_manager/guide_sync.py"], cwd=root, text=True)
 exec(compile(source, "tagged-baseline", "exec"), old.__dict__)
 
 names = ["Das Erste HD", "ZDF HD", "VOX HD", "VOX", "BR Fernsehen Süd HD",
