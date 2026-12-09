@@ -1,0 +1,30 @@
+name: Home Assistant Core regression
+on:
+  push:
+    paths:
+      - 'custom_components/firetv_channel_manager/**'
+      - 'experiments/ha_core_runtime.py'
+      - '.github/workflows/ha-core-regression.yml'
+  pull_request:
+    paths:
+      - 'custom_components/firetv_channel_manager/**'
+      - 'experiments/ha_core_runtime.py'
+      - '.github/workflows/ha-core-regression.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ha-core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - run: python -m pip install 'homeassistant==2026.12.0' 'adb-shell[async]==0.4.4' 'wakeonlan==3.3.0'
+      - name: Test packaged integration
+        run: |
+          (cd custom_components/firetv_channel_manager && zip -r "$RUNNER_TEMP/fcm.zip" . -x '*/__pycache__/*' '__pycache__/*' '*.apk')
+          unzip -q "$RUNNER_TEMP/fcm.zip" -d "$RUNNER_TEMP/fcm-package"
+          FCM_PACKAGE_DIR="$RUNNER_TEMP/fcm-package" python experiments/ha_core_runtime.py
