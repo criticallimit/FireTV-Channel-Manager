@@ -104,8 +104,11 @@ async def session(*, standby=False):
 class CoreTests(unittest.IsolatedAsyncioTestCase):
     async def test_real_coordinator_events_epg_and_cleanup(self):
         async with session() as (hass, entry, tv, transport, c, changes, calls):
+            self.assertEqual(c.data.get("number"), 2)
+            # Must attach after the first snapshot, not wait for the next poll.
             await eventually(lambda: c.event_policy.ready and not c.event_policy.pending)
-            await eventually(lambda: c.data.get("number") == 2)
+            await eventually(lambda: c.event_refresh.task is not None and c.event_refresh.task.done())
+            self.assertEqual(tv.snapshots, 2)
             await tv.tune(2,"VOX HD")
             await eventually(lambda: c.data.get("number") == 8)
             await eventually(lambda: c.programme_schedule.current() is not None)
@@ -143,6 +146,39 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(c.update_interval.total_seconds(),15)
             await eventually(lambda: c.event_policy.ready)
             self.assertEqual(tv.connections,1)
+
+    async def test_real_coordinator_slow_interval_requires_all_lifecycle_evidence(self):
+        async with session() as (hass, entry, tv, transport, c, changes, calls):
+            await eventually(lambda: c.event_policy.ready and c.event_refresh.task is not None
+                             and c.event_refresh.task.done())
+            for t, name, slot in ((1,"RTL HD",3),(2,"VOX HD",8)):
+                await tv.tune(t,name)
+                await eventually(lambda: c.data.get("number") == slot)
+            self.assertEqual(c.update_interval.total_seconds(),15)
+            tv.t = 3
+            tv.live = False
+            await tv.event((lifecycle(3,"wm_pause_activity","com.amazon.tv.livetv")+"\n").encode())
+            await eventually(lambda: c.data.get("status") == "not_live_tv")
+            tv.t = 4
+            tv.live = True
+            tv.history.append(native(4,"arte HD"))
+            await tv.event((lifecycle(4,"wm_resume_activity","com.amazon.tv.livetv")+"\n"+tv.history[-1]+"\n").encode())
+            await eventually(lambda: c.data.get("number") == 9)
+            tv.t = 5
+            tv.power = "Asleep"
+            await tv.event((lifecycle(5,"power_screen_state","0")+"\n").encode())
+            await eventually(lambda: c.data.get("status") == "off")
+            self.assertEqual(c.update_interval.total_seconds(),60)
+            tv.t = 6
+            tv.power = "Awake"
+            tv.history.append(native(6,"VOX HD"))
+            await tv.event((lifecycle(6,"power_screen_state","1")+"\n"+tv.history[-1]+"\n").encode())
+            await eventually(lambda: c.data.get("number") == 8)
+            self.assertEqual(c.update_interval.total_seconds(),120)
+            await tv.tune(7,"RTL HD",deliver=False)
+            await c.async_refresh()
+            self.assertEqual(c.data.get("number"),3)
+            self.assertEqual(c.update_interval.total_seconds(),15)
 
     async def test_stream_disconnect_restores_polling_without_replaying_control(self):
         async with session() as (hass, entry, tv, transport, c, changes, calls):

@@ -155,7 +155,6 @@ class PlaybackCoordinator(DataUpdateCoordinator):
                 else:
                     self.event_policy.invalidate()
                 self.update_interval = timedelta(seconds=self.event_policy.interval) if clock is not None else playback_interval(report)
-                self._ensure_events(report)
             else:
                 self.update_interval = playback_interval(report)
                 # A control can acquire the manager lock between the event
@@ -169,6 +168,9 @@ class PlaybackCoordinator(DataUpdateCoordinator):
             elif report.get("status") in ("not_live_tv", "not_broadcast"):
                 self.snapshot_non_live += 1
             self._publish_position(report)
+            # ConfigEntry tasks default to eager_start=True: publish the new
+            # report before the attachment task checks the manager's state.
+            self._ensure_events(report)
             self.programme_schedule.observe(report)
             return report
         except (HomeAssistantError, OSError, ValueError) as exc:
