@@ -64,3 +64,7 @@ Die vorhandene PIN-Kopplung bleibt erhalten. Bei gepaartem Ger√§t werden Lautst√
 ## 1.2.1
 
 Promoted from the fully CI-tested 1.2.1-beta.43. The exact release ZIP is tested on Home Assistant Core 2026.12.0 with a simulated TV before publication. Physical firmware event coverage remains device-dependent; the integration retains its fallback polling. The previous stable release remains available.
+
+## Maintenance diagnostics
+
+The passive `firetv_channel_manager.inspect_traffic` action reads counters without sending TV commands. `inspect_playback`, `inspect_channel_overview` and `diagnose` remain available for explicit troubleshooting. The experimental `inspect_tuner_log` and `inspect_event_stream` actions have been retired in the development version; the automated Core and TCP test suites cover the associated behavior. No APK is required or built.

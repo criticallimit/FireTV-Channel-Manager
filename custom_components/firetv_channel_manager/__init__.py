@@ -6,8 +6,6 @@ from .tuning import tune_channel
 from .inventory import inspect_channel_overview
 from .operations import run_operation
 from .playback import inspect_playback
-from .tuner_diagnostics import inspect_tuner_log
-from .stream_diagnostics import inspect_event_stream
 from homeassistant.helpers import entity_registry as er
 from .button import Manager
 from .usb import usb_action
@@ -39,12 +37,6 @@ def _register_tune_service(hass):
 
     async def handle_playback(call):
         return await inspect_playback(get_manager(call))
-
-    async def handle_inspect_event_stream(call):
-        return await inspect_event_stream(get_manager(call), heartbeat=call.data.get("heartbeat", False))
-
-    async def handle_inspect_tuner_log(call):
-        return await inspect_tuner_log(get_manager(call))
 
     async def handle_inspect_traffic(call):
         manager = get_manager(call)
@@ -131,16 +123,6 @@ def _register_tune_service(hass):
         supports_response=SupportsResponse.OPTIONAL,
     )
     hass.services.async_register(
-        DOMAIN, "inspect_event_stream", handle_inspect_event_stream,
-        schema=vol.Schema({vol.Optional("host"): str, vol.Optional("heartbeat", default=False): bool}),
-        supports_response=SupportsResponse.ONLY,
-    )
-    hass.services.async_register(
-        DOMAIN, "inspect_tuner_log", handle_inspect_tuner_log,
-        schema=vol.Schema({vol.Optional("host"): str}),
-        supports_response=SupportsResponse.ONLY,
-    )
-    hass.services.async_register(
         DOMAIN, "inspect_traffic", handle_inspect_traffic,
         schema=vol.Schema({vol.Optional("host"): str}),
         supports_response=SupportsResponse.ONLY,
@@ -201,8 +183,6 @@ async def async_unload_entry(hass, entry):
             hass.services.async_remove(DOMAIN, "inspect_playback")
             hass.services.async_remove(DOMAIN, "wake_packet")
             hass.services.async_remove(DOMAIN, "inspect_traffic")
-            hass.services.async_remove(DOMAIN, "inspect_tuner_log")
-            hass.services.async_remove(DOMAIN, "inspect_event_stream")
             for service in ("cancel_sync", "restore_original", "diagnose", "usb_list", "usb_delete", "usb_cleanup"):
                 hass.services.async_remove(DOMAIN, service)
         return True

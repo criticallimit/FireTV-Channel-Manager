@@ -2,7 +2,7 @@ name: Build and verify marketplace release
 on:
   workflow_dispatch:
   push:
-    branches: ['main', 'candidate/**']
+    branches: ['main']
     paths:
       - 'release-trigger.txt'
 concurrency:

@@ -4,6 +4,7 @@ Only the television is simulated. No live TV, no release, no user credentials.
 Run with HA Core 2026.12.0 and the integration's existing dependencies.
 """
 import asyncio
+import importlib.util
 import os
 import sys
 import types
@@ -13,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import MappingProxyType
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 # Import the existing fake TV before real HA. Its original standalone tests
 # install two stub modules; discard them before importing the real HA package.
@@ -115,6 +116,40 @@ async def session(*, standby=False, epg_boundary=None):
 
 
 class CoreTests(unittest.IsolatedAsyncioTestCase):
+    async def test_real_service_registry_keeps_maintenance_without_retired_diagnostics(self):
+        # Load the actual package entry point from the same directory as the
+        # Core-tested coordinator (including when testing the release ZIP).
+        spec = importlib.util.spec_from_file_location(
+            "fcm_core_services", package_dir / "__init__.py",
+            submodule_search_locations=[str(package_dir)])
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        import yaml
+        declared = yaml.safe_load((package_dir / "services.yaml").read_text())
+        expected = {"tune_channel", "inspect_channel_overview", "cancel_sync",
+                    "restore_original", "diagnose", "inspect_playback", "usb_list",
+                    "usb_delete", "usb_cleanup", "wake_packet", "inspect_traffic"}
+        self.assertEqual(set(declared), expected)
+        async with session(standby=True) as (hass, entry, tv, transport, c, changes, calls):
+            hass.data[module.DOMAIN] = {entry.entry_id: c.manager}
+            module._register_tune_service(hass)
+            self.assertEqual(set(hass.services.async_services()[module.DOMAIN]), expected)
+            before = tv.snapshots
+            result = await hass.services.async_call(module.DOMAIN, "inspect_traffic", {},
+                                                    blocking=True, return_response=True)
+            self.assertIn("coordinator", result)
+            self.assertEqual(tv.snapshots, before)
+            self.assertFalse(hass.services.has_service(module.DOMAIN, "inspect_tuner_log"))
+            self.assertFalse(hass.services.has_service(module.DOMAIN, "inspect_event_stream"))
+            self.assertFalse((package_dir / "tuner_diagnostics.py").exists())
+            self.assertFalse((package_dir / "stream_diagnostics.py").exists())
+            hass.config_entries = types.SimpleNamespace(async_unload_platforms=AsyncMock(return_value=True))
+            self.assertTrue(await module.async_unload_entry(hass, entry))
+            for service in expected:
+                self.assertFalse(hass.services.has_service(module.DOMAIN, service))
+            self.assertIsNone(transport.device)
+
     async def test_real_coordinator_events_epg_and_cleanup(self):
         async with session() as (hass, entry, tv, transport, c, changes, calls):
             self.assertEqual(c.data.get("number"), 2)
