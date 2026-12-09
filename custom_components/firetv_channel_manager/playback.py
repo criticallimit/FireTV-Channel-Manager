@@ -2,6 +2,7 @@
 import re
 import unicodedata
 from homeassistant.exceptions import HomeAssistantError
+from .operations import control_access
 
 COMMAND = (
     "echo FCM_POWER; dumpsys power | grep -E 'mWakefulness=' | head -n 4; "
@@ -29,9 +30,9 @@ def parse_probe(raw):
 
 
 async def inspect_playback(manager):
-    if manager.lock.locked():
-        raise HomeAssistantError("Senderverwaltung läuft bereits.")
-    async with manager.lock:
+    # A routine read is not sender-list maintenance. Serialize the explicit
+    # diagnostic with that read rather than rejecting it.
+    async with control_access(manager):
         report = parse_probe(await manager.command(COMMAND))
         production = parse_probe(await manager.command(STARTUP_COMMAND))
         session, status = current_session(production)

@@ -674,6 +674,34 @@ class PlaybackProbeTests(unittest.IsolatedAsyncioTestCase):
                 await inspect_playback(manager)
 
 
+    async def test_diagnostic_waits_for_routine_read_and_remains_read_only(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from fcm_test.playback import inspect_playback, COMMAND, STARTUP_COMMAND
+        raw = ("FCM_POWER\nmWakefulness=Awake\nFCM_ACTIVITY\n"
+               "FCM_TUNER\nFCM_MEDIA\nFCM_TUNE_EVENTS\nFCM_END")
+        manager = types.SimpleNamespace(lock=asyncio.Lock(), playback_reading=False,
+            command=AsyncMock(return_value=raw),
+            store=types.SimpleNamespace(async_load=AsyncMock(return_value={})))
+        async with manager.lock:
+            manager.playback_reading = True
+            try:
+                task = asyncio.create_task(inspect_playback(manager))
+                await asyncio.sleep(0)
+                self.assertFalse(task.done())
+                manager.command.assert_not_awaited()
+            finally:
+                manager.playback_reading = False
+        result = await asyncio.wait_for(task, timeout=1)
+        self.assertIn("parsed_result", result)
+        self.assertEqual([x.args[0] for x in manager.command.await_args_list],
+                         [COMMAND, STARTUP_COMMAND])
+        async with manager.lock:
+            with self.assertRaises(RuntimeError):
+                await inspect_playback(manager)
+        self.assertEqual(manager.command.await_count, 2)
+
+
 class CurrentChannelTrackerTests(unittest.TestCase):
     def sections(self, event="", clock="1796749200", session="abc", activity=None, power="Awake"):
         return {"power": "mWakefulness=" + power,
