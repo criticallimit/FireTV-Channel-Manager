@@ -26,6 +26,10 @@ COMMAND_PATHS = frozenset("/v1/FireTV?action=" + action for action in COMMANDS)
 
 class NotSent(HomeAssistantError):
     """Connection failed before sending a command; ADB fallback is safe."""
+class ConnectionNotSent(NotSent):
+    """Connection could not be established; a DIAL reactivation is safe."""
+
+
 MAX_RESPONSE = 65536
 PRIVATE_NETS = tuple(ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 
@@ -91,8 +95,10 @@ async def request(hass, host, fingerprint, method, path, *, token=None, body=Non
                 except (ValueError, UnicodeError):
                     payload = None
             return response.status, payload
-    except (aiohttp.ClientConnectorError, aiohttp.ServerFingerprintMismatch) as exc:
-        raise NotSent("Turnstile connection failed before request: " + type(exc).__name__) from None
+    except aiohttp.ServerFingerprintMismatch:
+        raise NotSent("Turnstile TLS fingerprint changed; explicit PIN pairing required.") from None
+    except aiohttp.ClientConnectorError as exc:
+        raise ConnectionNotSent("Turnstile connection failed before request: " + type(exc).__name__) from None
     except (aiohttp.ClientError, OSError, TimeoutError) as exc:
         # Never echo HTTP headers, PIN, token or response body in errors.
         raise HomeAssistantError("Turnstile HTTPS request failed: " + type(exc).__name__) from None
@@ -109,6 +115,8 @@ async def start_pairing(hass, host):
             response.release()
     except (aiohttp.ClientError, OSError, TimeoutError):
         pass
+    # The original app waits 200 ms after DIAL before checking Turnstile.
+    await asyncio.sleep(0.2)
     fingerprint = await discover_certificate(host)
     status, _ = await request(hass, host, fingerprint, "POST", DISPLAY,
                               body={"friendlyName": "Home Assistant Fire TV Manager"})
@@ -173,7 +181,36 @@ def configured_pairing(entry):
     return host, fingerprint, token
 
 
-async def send_command(hass, entry, action):
+async def paired_post(hass, entry, pairing, path, *, body=None, reconnect=False):
+    """Retry only after a proven pre-send connection failure, with the same pin.
+
+    DIAL may wake a device, so the caller permits it only after confirming
+    the TV is on. A certificate mismatch or unknown delivery is never retried.
+    """
+    host, fingerprint, token = pairing
+    kwargs = {"token": token}
+    if body is not None:
+        kwargs["body"] = body
+    try:
+        return await request(hass, host, fingerprint, "POST", path, **kwargs)
+    except ConnectionNotSent:
+        if not reconnect:
+            raise
+        _LOGGER.warning("HTTPS-Verbindung vor Versand fehlgeschlagen; DIAL-Wiederverbindung.")
+        await wake_via_dial(hass, entry)
+        await asyncio.sleep(0.2)
+        try:
+            status, _ = await request(hass, host, fingerprint, "GET", READ_ROUTES[0], token=token)
+        except HomeAssistantError as exc:
+            _LOGGER.warning("HTTPS-Wiederverbindung: %s", exc)
+            raise NotSent("Turnstile nach DIAL nicht erreichbar; Steuerbefehl noch nicht gesendet.") from None
+        if not 200 <= status < 300:
+            _LOGGER.warning("HTTPS-Wiederverbindung: Status HTTP %s; Steuerbefehl noch nicht gesendet.", status)
+            raise NotSent("Turnstile-Status nach DIAL HTTP " + str(status)) from None
+        return await request(hass, host, fingerprint, "POST", path, **kwargs)
+
+
+async def send_command(hass, entry, action, *, reconnect=False):
     """One explicit command. Return False only if no command was dispatched.
 
     An HTTP acknowledgement does not prove a physical state change. Never
@@ -186,8 +223,8 @@ async def send_command(hass, entry, action):
         return False
     host, fingerprint, token = pairing
     try:
-        status, payload = await request(hass, host, fingerprint, "POST",
-            "/v1/FireTV?action=" + action, token=token)
+        status, payload = await paired_post(hass, entry, pairing,
+            "/v1/FireTV?action=" + action, reconnect=reconnect)
     except NotSent as exc:
         _LOGGER.warning("HTTPS %s: %s; sicherer ADB-Ersatzweg", action, exc)
         return False
@@ -198,14 +235,14 @@ async def send_command(hass, entry, action):
         _LOGGER.warning("HTTPS %s: HTTP %s; sicherer ADB-Ersatzweg", action, status)
         return False
     if status == 400 and isinstance(payload, dict) and payload.get("description") in (
-            "Bad arguments supplied", "Unsupported action", "UnsupportedAction"):
+            "Bad arguments supplied", "Bad arguments supplied. Please check inputs.", "Unsupported action", "UnsupportedAction"):
         _LOGGER.warning("HTTPS %s: HTTP 400 (%s); sicherer ADB-Ersatzweg", action, payload["description"])
         return False
     raise HomeAssistantError(f"HTTPS-Steuerbefehl nicht bestätigt (HTTP {status}); keine doppelte Ausführung.")
 
 
 async def wake_via_dial(hass, entry):
-    """The documented remote activation POST, only after explicit user wake."""
+    """Activate the remote service after explicit wake or confirmed-on reconnect."""
     pairing = configured_pairing(entry)
     if pairing is None:
         return False
@@ -221,7 +258,7 @@ async def wake_via_dial(hass, entry):
         return False
 
 
-async def send_number(hass, entry, number):
+async def send_number(hass, entry, number, *, reconnect=False):
     """Send the complete programme number via the Fire OS 8 keyboard route.
 
     A successful HTTP response acknowledges delivery, not a confirmed tune.
@@ -234,12 +271,14 @@ async def send_number(hass, entry, number):
         return False
     host, fingerprint, token = pairing
     try:
-        status, _ = await request(hass, host, fingerprint, "POST", KEYBOARD,
-                                  token=token, body={"text": str(number)})
-    except NotSent:
+        status, _ = await paired_post(hass, entry, pairing, KEYBOARD,
+                                  body={"text": str(number)}, reconnect=reconnect)
+    except NotSent as exc:
+        _LOGGER.warning("HTTPS-Programmwahl: %s; sicherer ADB-Ersatzweg", exc)
         return False
     if 200 <= status < 300:
         return True
     if status in (401, 403, 404, 405, 415, 501):
+        _LOGGER.warning("HTTPS-Programmwahl: HTTP %s; sicherer ADB-Ersatzweg", status)
         return False
     raise HomeAssistantError(f"HTTPS-Programmwahl nicht bestätigt (HTTP {status}); keine doppelte Eingabe.")

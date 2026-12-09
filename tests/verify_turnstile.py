@@ -92,6 +92,28 @@ async def main():
         raise rest.NotSent("connect")
     rest.request = not_sent
     assert not await rest.send_command(None, entry, "sleep")
+    # Exact on-demand DIAL + authenticated status recovery, only pre-send.
+    calls.clear()
+    async def reconnect_request(hass, host, fingerprint, method, path, **kwargs):
+        calls.append((method, path))
+        if len(calls) == 1:
+            raise rest.ConnectionNotSent("connect")
+        return 200, {}
+    rest.request = reconnect_request
+    with patch.object(rest, "wake_via_dial", AsyncMock(return_value=True)) as wake:
+        assert await rest.send_command(None, entry, "volume_up", reconnect=True)
+        wake.assert_awaited_once_with(None, entry)
+    assert calls == [("POST", "/v1/FireTV?action=volume_up"),
+                     ("GET", "/v1/FireTV/status"), ("POST", "/v1/FireTV?action=volume_up")]
+    calls.clear()
+    with patch.object(rest, "wake_via_dial", AsyncMock(return_value=True)) as wake:
+        assert not await rest.send_command(None, entry, "volume_up")
+        wake.assert_not_awaited()
+    assert len(calls) == 1
+    rest.request = not_sent
+    with patch.object(rest, "wake_via_dial", AsyncMock(return_value=True)) as wake:
+        assert not await rest.send_command(None, entry, "volume_up", reconnect=True)
+        wake.assert_not_awaited()
     rest.request = original
     try: await rest.request(None, "192.168.1.2", "a"*64, "POST", "/other")
     except RuntimeError: pass

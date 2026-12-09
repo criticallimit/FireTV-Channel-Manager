@@ -1,9 +1,13 @@
+import logging
 import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.helpers import entity_registry
 from homeassistant.exceptions import HomeAssistantError
 from .transport import DirectADB, validated_host
 from .turnstile import OPTION, start_pairing, finish_pairing
+
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class ConfigFlow(config_entries.ConfigFlow, domain="firetv_channel_manager"):
@@ -86,7 +90,8 @@ class TurnstileOptionsFlow(config_entries.OptionsFlow):
                 try:
                     self._fingerprint = await start_pairing(self.hass, self.config_entry.data.get("host"))
                     return await self.async_step_pin()
-                except HomeAssistantError:
+                except HomeAssistantError as exc:
+                    _LOGGER.warning("HTTPS-PIN-Anfrage fehlgeschlagen: %s", exc)
                     errors["base"] = "turnstile_connect"
             else:
                 options = dict(self.config_entry.options)
@@ -101,7 +106,8 @@ class TurnstileOptionsFlow(config_entries.OptionsFlow):
             try:
                 pairing = await finish_pairing(self.hass, self.config_entry.data.get("host"),
                                                self._fingerprint, user_input["pin"])
-            except HomeAssistantError:
+            except HomeAssistantError as exc:
+                _LOGGER.warning("HTTPS-PIN-Verifikation fehlgeschlagen: %s", exc)
                 errors["base"] = "turnstile_pin"
             else:
                 return self.async_create_entry(title="", data={**self.config_entry.options, OPTION: pairing})

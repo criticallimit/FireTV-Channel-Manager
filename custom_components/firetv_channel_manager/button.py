@@ -134,7 +134,8 @@ class Manager:
 
     async def remote_https(self, kind):
         entry = self.hass.config_entries.async_get_entry(self.entry_id)
-        return await send_command(self.hass, entry, kind)
+        return await send_command(self.hass, entry, kind,
+                                  reconnect=getattr(self, "observed_power", None) == "on")
 
     async def remote_number_https(self, number):
         entry = self.hass.config_entries.async_get_entry(self.entry_id)
@@ -151,7 +152,7 @@ class Manager:
             raise HomeAssistantError("Bitte zuerst Live-TV öffnen. Kein Tastendruck gesendet.")
         if "LIVE_OK" not in lines:
             raise HomeAssistantError("Live-TV-Zustand nicht bestätigt.")
-        return await send_number(self.hass, entry, number)
+        return await send_number(self.hass, entry, number, reconnect=True)
 
     async def set_remote_power(self, expected):
         """Prefer the paired remote interface for explicit switch presses only."""
