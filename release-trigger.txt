@@ -1,2 +1,1 @@
-1.2.1-beta.26
-release-list-retention-correction
+1.2.1-beta.27

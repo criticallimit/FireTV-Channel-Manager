@@ -140,5 +140,34 @@ async def verify_lock_contention():
         assert manager.lock.locked()
     print("Remote key waits for actual reader, executes once; maintenance remains protected; cancelled read releases lock.")
 
+async def verify_direct_wake_order():
+    # Compile actual manager methods in isolation, no TV or HA runtime needed.
+    import ast
+    source = (Path(__file__).resolve().parents[1] / "custom_components/firetv_channel_manager/button.py").read_text()
+    tree = ast.parse(source)
+    cls = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "Manager")
+    cls.body = [node for node in cls.body if isinstance(node, ast.AsyncFunctionDef) and node.name in ("set_power", "set_remote_power")]
+    scope = {"HomeAssistantError": RuntimeError, "wake_via_dial": AsyncMock(return_value=False)}
+    exec(compile(ast.Module(body=[cls], type_ignores=[]), "<wake-order-test>", "exec"), scope)
+    manager = scope["Manager"]()
+    calls = []
+    async def wake():
+        calls.append("wake")
+    async def confirm(expected, **kwargs):
+        calls.append("confirm")
+        assert expected == "on"
+    manager.transport = types.SimpleNamespace(wake=wake)
+    manager.power_state = AsyncMock(side_effect=AssertionError("ADB read before WOL"))
+    manager.wait_power = confirm
+    manager.cancel = False
+    manager.entry_id = "test"
+    manager.hass = types.SimpleNamespace(config_entries=types.SimpleNamespace(async_get_entry=lambda _: None))
+    await manager.set_remote_power("on")
+    assert calls == ["wake", "confirm"]
+    manager.power_state.assert_not_awaited()
+    scope["wake_via_dial"].assert_not_awaited()
+    print("Explicit power-on dispatches WOL before any ADB status read.")
+
+asyncio.run(verify_direct_wake_order())
 asyncio.run(main())
 asyncio.run(verify_lock_contention())
