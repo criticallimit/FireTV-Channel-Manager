@@ -1137,3 +1137,80 @@ class GuideLogoAdbRestoreTests(unittest.IsolatedAsyncioTestCase):
             await tune_verified(manager, 123, "Test HD", "de:test")
         manager.command.assert_not_awaited()
         manager.remote_number_https.assert_not_awaited()
+
+
+class RecordedNumericTuneRecoveryTests(unittest.IsolatedAsyncioTestCase):
+    """Regression from the real 2026-12-09 diagnostic (NDR 11 -> kabel eins 6)."""
+    async def test_retained_event_supersedes_cached_programme_in_poll_and_restart(self):
+        import asyncio
+        import base64
+        import hashlib
+        from unittest.mock import AsyncMock
+        from fcm_test.playback import PlaybackReader, PLAYBACK_CACHE, STARTUP_COMMAND, CURRENT_COMMAND
+        raw_list = (b",11,,ccid://S-.1.1025.10327.65534.2,NDR FS NDS HD,DAS1,1\n"
+                    b",6,,ccid://S-.1.1017.61302.65534.2,kabel eins HD,DAS1,1\n")
+        digest = hashlib.sha256(raw_list).hexdigest()
+        session_id = "23bc8a7f-136b-4713-9305-9e5de3fc99b5"
+        state = {"staged": {"sha256": digest}, "last_verification": {
+            "verified": True, "sha256": digest, "expected_sha256": digest,
+            "actual_base64": base64.b64encode(raw_list).decode()},
+            PLAYBACK_CACHE: {"session": [session_id, "22702", "satellite"],
+                "event": 1796830953.171, "selection": {"name": "NDR FS NDS HD",
+                    "number": 11, "source": "tuner_reported_selection",
+                    "number_source": "verified_channel_list"}}}
+        import copy
+        baseline = copy.deepcopy(state)
+        # Exact event timestamps, IDs, names, provider numbers and session
+        # from the real sample; unrelated DVB metadata is not needed to parse.
+        old_event = ("         1796830883.144  2158  2158 I tvsdk_HbbTvTisSession: onChannelChanged "
+            "service_id=10327 description= locked=0 internal_provider_flag1=0 browsable=1 searchable=1 "
+            "internal_provider_id=ccid://S-.1.1025.10327.65534.2 video_format=VIDEO_FORMAT_1080P type=TYPE_DVB_S2 "
+            "service_type=SERVICE_TYPE_AUDIO_VIDEO original_network_id=1 transport_stream_id=1025 "
+            "display_name=NDR FS NDS HD display_number=30, quiet: 0, replaced null")
+        new_event = ("         1796831138.543  2158  2158 I tvsdk_HbbTvTisSession: onChannelChanged "
+            "service_id=61302 description= locked=0 internal_provider_flag1=0 browsable=1 searchable=1 "
+            "internal_provider_id=ccid://S-.1.1017.61302.65534.2 video_format=VIDEO_FORMAT_1080P type=TYPE_DVB_S2 "
+            "service_type=SERVICE_TYPE_AUDIO_VIDEO original_network_id=1 transport_stream_id=1017 "
+            "display_name=kabel eins HD display_number=92, quiet: 0, replaced null")
+        def raw(clock, events):
+            return ("FCM_POWER\n  mWakefulness=Awake\nFCM_ACTIVITY\n"
+                "    mResumedActivity: ActivityRecord{1c856f5 u0 com.amazon.tv.livetv/.TvChannelsPlayerActivity t7068}\n"
+                "FCM_TUNER\n"
+                "    android.os.Binder@b551a01: com.android.server.tv.TvInputManagerService$SessionState@242202d\n"
+                "      inputId: com.vewd.core.tis/.SatelliteHbbTvInputService\n"
+                "      sessionId: " + session_id + "\n"
+                "      callingPid: 22702\n"
+                "      sessionToken: android.os.Binder@b551a01\n"
+                "  mainSessionToken: android.os.Binder@b551a01\n"
+                "FCM_MEDIA\n" + str(clock) + "\n22702\nFCM_TUNE_EVENTS\n" + events + "\nFCM_END")
+        async def load():
+            return copy.deepcopy(state)
+        async def save(data):
+            state.clear()
+            state.update(copy.deepcopy(data))
+        new_available = False
+        async def command(cmd):
+            self.assertIn("logcat -d -v epoch", cmd)
+            self.assertNotIn("-t 3000", cmd)
+            if new_available:
+                return raw(1796831296, old_event + "\n" + new_event + "\n         1796831138.583  2158  2158 I tvsdk_HbbTvTisSession: onChannelChangedInCoreSdk")
+            return raw(1796830954, old_event)
+        manager = types.SimpleNamespace(lock=asyncio.Lock(), command=AsyncMock(side_effect=command),
+            store=types.SimpleNamespace(async_load=load, async_save=save))
+        reader = PlaybackReader(manager)
+        self.assertEqual((await reader.read())["number"], 11)
+        new_available = True
+        report = await reader.read()
+        self.assertEqual((report["name"],report["number"],report["native_display_number"]),
+                         ("kabel eins HD",6,92))
+        self.assertEqual(state[PLAYBACK_CACHE]["event"],1796831138.543)
+        self.assertEqual(manager.command.await_count,2)
+        self.assertEqual(CURRENT_COMMAND, STARTUP_COMMAND)
+        # Restart with the old cache and the newer retained event still present.
+        state.clear()
+        state.update(copy.deepcopy(baseline))
+        manager.command.reset_mock()
+        report = await PlaybackReader(manager).read()
+        self.assertEqual((report["name"],report["number"]),("kabel eins HD",6))
+        self.assertEqual(state[PLAYBACK_CACHE]["event"],1796831138.543)
+        self.assertEqual(manager.command.await_count,1)

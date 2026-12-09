@@ -52,22 +52,20 @@ async def inspect_playback(manager):
                 "parsed_result": mapped_programme(observed, rows, list_kind=verified_list_kind(data))}
 
 
-# Do not read the entire log on every poll. Restrict to the known tuner tag,
-# current process, and epoch timestamps. The initial result may be unknown.
+# The verified retained-history query must not use a global record limit:
+# other Android logs can displace the newest DVB event from the last 3000
+# lines while it is still present in the retained buffer. Keep the existing
+# one-request cadence and limit the returned relevant events after filtering.
 CURRENT_COMMAND = (
     "echo FCM_POWER; dumpsys power | grep -E 'mWakefulness=' | head -n 4; "
     "echo FCM_ACTIVITY; dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' | head -n 8; "
     "echo FCM_TUNER; dumpsys tv_input | sed -n '/sessionStateMap:/,/mainSessionToken:/p' | "
     "grep -E 'SessionState@|inputId:|sessionId:|callingPid:|sessionToken:|mainSessionToken:|currentChannel(Name|Number|Uri):' | head -n 60; "
     "echo FCM_MEDIA; date +%s; pidof com.amazon.tv.livetv; "
-    "echo FCM_TUNE_EVENTS; logcat -d -t 3000 -v epoch 2>/dev/null | grep -E 'tvsdk_HbbTvTisSession.*onChannelChanged|StationTuner.*Tune to' | tail -n 80; "
+    "echo FCM_TUNE_EVENTS; logcat -d -v epoch 2>/dev/null | grep -E 'tvsdk_HbbTvTisSession.*onChannelChanged|StationTuner.*Tune to' | tail -n 80; "
     "echo FCM_END"
 )
-STARTUP_COMMAND = CURRENT_COMMAND.replace(
-    "logcat -d -t 3000 -v epoch 2>/dev/null | grep -E 'tvsdk_HbbTvTisSession.*onChannelChanged|StationTuner.*Tune to' | tail -n 80;",
-    "logcat -d -v epoch 2>/dev/null "
-    "| grep -E 'tvsdk_HbbTvTisSession.*onChannelChanged|StationTuner.*Tune to' | tail -n 80;"
-)
+STARTUP_COMMAND = CURRENT_COMMAND
 LIVE = re.compile(r"com\.amazon\.tv\.livetv/\.TvChannelsPlayerActivity(?:Alias)?(?:[\s}]|$)")
 EVENT = re.compile(r"^\s*(\d{9,}(?:\.\d+)?)\s+(\d+)\s+\d+\s+[VDIWEF]\s+StationTuner\s*:\s*Tune to\s+(.+?)\s*$")
 INPUT_KIND = {"satellite": "satellite", "cable": "cable", "terrestrial": "terrestrial"}
@@ -242,7 +240,10 @@ class PlaybackTracker:
                 if age >= -1 and (age <= 30 or native_history or newer_in_same_session) and (self.last_event is None or stamp > self.last_event) and (self.watermark is None or stamp > self.watermark):
                     self.last_event = stamp
                     self.last = result
-                    if self.last is not None and native_history and age > 30:
+                    # A newer event than a verified same-session record is
+                    # evidence of a change, even if it is older than 30 s.
+                    # Persist it rather than repeatedly restoring the old slot.
+                    if self.last is not None and native_history and age > 30 and not newer_in_same_session:
                         self.last = dict(self.last, evidence="retained_tuner_event",
                                          event_age_seconds=int(age))
             if self.last and self.last.get("source") == "active_session":
