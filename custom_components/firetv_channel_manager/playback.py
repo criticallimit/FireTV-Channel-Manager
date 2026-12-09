@@ -62,7 +62,8 @@ _PROBE_PREFIX = (
     "if printf '%s\\n' \"$A\" | grep -Eq 'com\\.amazon\\.tv\\.livetv/\\.TvChannelsPlayerActivity(Alias)?([[:space:]}]|$)'; then L=1; fi; fi; "
     "echo FCM_TUNER; if [ \"$L\" = 1 ]; then dumpsys tv_input | sed -n '/sessionStateMap:/,/mainSessionToken:/p' | "
     "grep -E 'SessionState@|inputId:|sessionId:|callingPid:|sessionToken:|mainSessionToken:|currentChannel(Name|Number|Uri):' | head -n 60; fi; "
-    "echo FCM_MEDIA; if [ \"$L\" = 1 ]; then date +%s; pidof com.amazon.tv.livetv; fi; "
+    "echo FCM_MEDIA; if [ \"$L\" = 1 ]; then date +%s; pidof com.amazon.tv.livetv; "
+    "elif printf '%s\\n' \"$P\" | grep -Eq 'mWakefulness=(Asleep|Dozing)'; then date +%s; fi; "
 )
 
 _LOG_FILTER = "tvsdk_HbbTvTisSession.*onChannelChanged|StationTuner.*Tune to"
@@ -218,7 +219,7 @@ class PlaybackTracker:
             self.watermark = max(self.watermark or 0, self.last_event)
         self.session = self.last = self.last_event = None
 
-    def update(self, sections, rows=(), *, startup=False):
+    def update(self, sections, rows=(), *, startup=False, wake_since=None):
         session, status = current_session(sections)
         if session is None:
             # Missing/partial dumpsys during a short interruption is not a
@@ -270,7 +271,11 @@ class PlaybackTracker:
                 native_history = initial_history and result is not None and "service_id" in result
                 age = now - stamp
                 newer_in_same_session = not new_session and self.last_event is not None
-                if age >= -1 and (age <= 30 or native_history or newer_in_same_session) and (self.last_event is None or stamp > self.last_event) and (self.watermark is None or stamp > self.watermark):
+                # Standby has a longer poll interval. Admit older native events
+                # only if they follow the last device-confirmed standby sample.
+                wake_history = (wake_since is not None and stamp >= wake_since
+                                and result is not None and "service_id" in result)
+                if age >= -1 and (age <= 30 or native_history or newer_in_same_session or wake_history) and (self.last_event is None or stamp > self.last_event) and (self.watermark is None or stamp > self.watermark):
                     self.last_event = stamp
                     self.last = result
                     if self.last is not None and native_history and age > 30:
@@ -370,6 +375,7 @@ class PlaybackReader:
         self.initial_sample = True
         self.recover_history = True
         self.last_device_clock = None
+        self.last_confirmed_off_clock = None
 
     async def read(self):
         from .tuning import verified_rows
@@ -408,7 +414,17 @@ class PlaybackReader:
                 session, session_status = current_session(sections)
                 if session is not None and self.tracker.session is None:
                     restore_session(self.tracker, sections, data.get(PLAYBACK_CACHE))
-                report = self.tracker.update(sections, rows, startup=startup and session is not None)
+                wake_since = self.last_confirmed_off_clock
+                # A backwards device clock invalidates the standby boundary.
+                if clock is not None and wake_since is not None and clock < wake_since:
+                    wake_since = None
+                    self.last_confirmed_off_clock = None
+                report = self.tracker.update(sections, rows,
+                    startup=startup and session is not None, wake_since=wake_since)
+                if session_status == "off":
+                    self.last_confirmed_off_clock = clock
+                elif report.get("status") == "live_tv" or session_status in ("not_live_tv", "not_broadcast"):
+                    self.last_confirmed_off_clock = None
                 if report.get("status") == "live_tv" or session_status in ("off", "not_live_tv", "not_broadcast"):
                     self.initial_sample = False
                 # A missing log during normal polling triggers a full retained

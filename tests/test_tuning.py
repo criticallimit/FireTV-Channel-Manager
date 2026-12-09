@@ -1314,8 +1314,8 @@ class StateConditionalProbeTests(unittest.TestCase):
                 path.chmod(0o755)
             for command in (CURRENT_COMMAND, incremental_command(1796749190)):
                 for power, activity, expected in (
-                    ("Asleep", "launcher", ["power"]),
-                    ("Dozing", "launcher", ["power"]),
+                    ("Asleep", "launcher", ["power", "date"]),
+                    ("Dozing", "launcher", ["power", "date"]),
                     ("Awake", "com.amazon.tv.launcher/.Main", ["power", "activity"]),
                     ("Awake", "com.amazon.tv.livetv/.TvChannelsPlayerActivity t7082",
                      ["power", "activity", "tv_input", "date", "pidof", "logcat"]),
@@ -1331,5 +1331,38 @@ class StateConditionalProbeTests(unittest.TestCase):
                     self.assertIn("mWakefulness=" + power, sections["power"])
                     if power != "Awake":
                         self.assertEqual(sections["tuner"], "")
-                        self.assertEqual(sections["media"], "")
+                        self.assertEqual(sections["media"], "1796749200")
                         self.assertEqual(sections["tune_events"], "")
+
+
+class StandbyWakeRecoveryTests(PlaybackReaderRecoveryTests):
+    async def test_remote_wake_detects_native_event_older_than_thirty_seconds(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from fcm_test.playback import PlaybackReader, incremental_command
+        fixture = NativeTunerEventTests()
+        old = fixture.native("1796749199.500", "ZDF HD", 2)
+        off = self.sections("", clock="1796749205", power="Asleep")
+        off["media"] = "1796749205"
+        new = fixture.native("1796749210.500", "VOX HD", 91)
+        manager = types.SimpleNamespace(lock=asyncio.Lock(), command=AsyncMock(side_effect=[
+            self.raw(self.sections(old, clock="1796749200")), self.raw(off),
+            self.raw(self.sections(new, clock="1796749265"))]),
+            store=types.SimpleNamespace(async_load=AsyncMock(return_value={}), async_save=AsyncMock()))
+        reader = PlaybackReader(manager)
+        self.assertEqual((await reader.read())["name"], "ZDF HD")
+        self.assertEqual((await reader.read())["status"], "off")
+        self.assertEqual((await reader.read())["name"], "VOX HD")
+        self.assertEqual(manager.command.await_args_list[-1].args[0], incremental_command(1796749205))
+        self.assertIsNone(reader.last_confirmed_off_clock)
+
+    def test_stale_native_event_before_standby_is_not_reused(self):
+        from fcm_test.playback import PlaybackTracker
+        tracker = PlaybackTracker()
+        fixture = NativeTunerEventTests()
+        old = fixture.native("1796749200.500", "ZDF HD", 2)
+        self.assertEqual(tracker.update(self.sections(old, clock="1796749201"))["name"], "ZDF HD")
+        tracker.update(self.sections("", clock="1796749205", power="Asleep"))
+        stale = fixture.native("1796749203.500", "VOX HD", 91)
+        report = tracker.update(self.sections(stale, clock="1796749265"), wake_since=1796749205)
+        self.assertIsNone(report["name"])

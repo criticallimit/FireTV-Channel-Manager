@@ -1,2 +1,2 @@
 1.2.1-beta.37
-verified-shell-source
+standby-wake-recovery
