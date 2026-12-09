@@ -377,6 +377,59 @@ def playback_record(tracker):
             "selection": dict(tracker.last)}
 
 
+class PlaybackListCache:
+    """One validated immutable list and one mapping, scoped to this reader.
+
+    Compare all inputs of verified_rows, including the actual encoded bytes.
+    A matching advertised hash alone is not sufficient. Never cache failure.
+    Tuning and import continue to use their independent verification path.
+    """
+    def __init__(self):
+        self.clear()
+
+    def clear(self):
+        self.key = None
+        self.rows = ()
+        self.mapping = None
+
+    @staticmethod
+    def signature(data):
+        if data.get("broadcast_experimental_active"):
+            snapshot = data.get("broadcast_tuning") or {}
+            return ("broadcast", *(snapshot.get(k) for k in (
+                "verified", "base64", "sha256", "group", "channel_count", "format")))
+        verification = data.get("last_verification") or {}
+        staged = data.get("staged") or {}
+        trace = data.get("import_trace") or {}
+        return ("hdplus", *(verification.get(k) for k in (
+            "verified", "actual_base64", "sha256", "expected_sha256", "created")),
+            staged.get("sha256"), *(trace.get(k) for k in (
+                "sha256", "status", "captured", "created")))
+
+    def validated(self, data):
+        from .tuning import verified_rows
+        key = self.signature(data)
+        if self.key is not None and key == self.key:
+            return self.rows
+        self.clear()
+        try:
+            rows = verified_rows(data)
+        except HomeAssistantError:
+            return ()
+        self.rows = tuple(tuple(row) for row in rows)
+        self.key = key
+        return self.rows
+
+    def mapped(self, report, list_kind):
+        if self.mapping is not None:
+            previous, kind, result = self.mapping
+            if previous == report and kind == list_kind:
+                return dict(result)
+        result = mapped_programme(report, self.rows, list_kind=list_kind)
+        self.mapping = (dict(report), list_kind, dict(result))
+        return result
+
+
 class PlaybackReader:
     """One TV sample for every HA sensor and the programme input."""
     def __init__(self, manager):
@@ -386,9 +439,9 @@ class PlaybackReader:
         self.recover_history = True
         self.last_device_clock = None
         self.last_confirmed_off_clock = None
+        self.list_cache = PlaybackListCache()
 
     async def read(self, *, standby_only=False):
-        from .tuning import verified_rows
         if self.manager.lock.locked():
             return {"name": None, "number": None, "status": "busy"}
         async with self.manager.lock:
@@ -435,11 +488,13 @@ class PlaybackReader:
                 if getattr(self.manager, "transport", None) is not None:
                     publish_power(self.manager, observed_power(sections["power"]))
                 data = await self.manager.store.async_load() or {}
-                try:
-                    rows = verified_rows(data)
-                except HomeAssistantError:
-                    rows = ()
                 session, session_status = current_session(sections)
+                if session is None:
+                    # No selection can be mapped outside an active broadcast.
+                    self.list_cache.clear()
+                    rows = ()
+                else:
+                    rows = self.list_cache.validated(data)
                 if session is not None and self.tracker.session is None:
                     restore_session(self.tracker, sections, data.get(PLAYBACK_CACHE))
                 wake_since = self.last_confirmed_off_clock
@@ -469,7 +524,9 @@ class PlaybackReader:
                     updated = dict(data)
                     updated.pop(PLAYBACK_CACHE, None)
                     await self.manager.store.async_save(updated)
-                return mapped_programme(report, rows, list_kind=verified_list_kind(data))
+                if session is None:
+                    return report
+                return self.list_cache.mapped(report, verified_list_kind(data))
             except (HomeAssistantError, OSError, ValueError):
                 # An ADB failure must not discard the last observed session.
                 # On reconnection, compare session and replay retained events.
@@ -477,6 +534,7 @@ class PlaybackReader:
                     publish_power(self.manager, None)
                 self.recover_history = True
                 self.last_device_clock = None
+                self.list_cache.clear()
                 raise
             finally:
                 self.manager.playback_reading = False

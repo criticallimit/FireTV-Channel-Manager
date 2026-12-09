@@ -1221,6 +1221,92 @@ class CompactStandbyTests(PlaybackReaderRecoveryTests):
         self.assertTrue(reader.recover_history)
         self.assertIsNone(reader.last_device_clock)
 
+class PlaybackListCacheTests(unittest.TestCase):
+    def fixture(self):
+        import base64
+        import hashlib
+        raw = b",8,,native-vox,VOX HD,DAS1,1\n,3,,native-rtl,RTL HD,DAS1,1\n"
+        digest = hashlib.sha256(raw).hexdigest()
+        return {"staged":{"sha256":digest},"last_verification":{
+            "verified":True,"sha256":digest,"expected_sha256":digest,
+            "actual_base64":base64.b64encode(raw).decode(),"created":"2026-12-09T20:00:00"}}
+
+    def test_exact_content_and_import_state_invalidate_cache(self):
+        from unittest.mock import patch
+        from fcm_test import tuning
+        from fcm_test.playback import PlaybackListCache
+        import copy
+        cache = PlaybackListCache()
+        data = self.fixture()
+        with patch.object(tuning,"verified_rows",wraps=tuning.verified_rows) as validate:
+            first = cache.validated(data)
+            self.assertEqual(len(first),2)
+            self.assertIs(cache.validated(copy.deepcopy(data)),first)
+            self.assertEqual(validate.call_count,1)
+            # Same advertised hash, different content must never reuse rows.
+            bad = copy.deepcopy(data)
+            bad["last_verification"]["actual_base64"] = "AAAA"
+            self.assertEqual(cache.validated(bad),())
+            self.assertIsNone(cache.key)
+            self.assertEqual(cache.validated(data),first)
+            bad = copy.deepcopy(data)
+            bad["import_trace"] = {"sha256":data["staged"]["sha256"],
+                                   "status":"pending","created":"2026-12-09T21:00:00"}
+            self.assertEqual(cache.validated(bad),())
+            self.assertEqual(cache.validated(data),first)
+            bad = copy.deepcopy(data)
+            bad["last_verification"]["verified"] = False
+            self.assertEqual(cache.validated(bad),())
+            self.assertEqual(cache.validated(data),first)
+            self.assertEqual(validate.call_count,7)
+
+    def test_mapping_is_reused_and_updated_for_new_verified_list(self):
+        from unittest.mock import patch
+        from fcm_test import playback
+        import base64
+        import hashlib
+        cache = playback.PlaybackListCache()
+        data = self.fixture()
+        report = {"status":"live_tv","name":"VOX HD","number":91,
+                  "native_id":"native-vox","number_source":"native_display_number",
+                  "reception":"satellite"}
+        cache.validated(data)
+        with patch.object(playback,"mapped_programme",wraps=playback.mapped_programme) as mapper:
+            first = cache.mapped(report,"satellite")
+            self.assertEqual(first["number"],8)
+            first["number"] = -1
+            self.assertEqual(cache.mapped(dict(report),"satellite")["number"],8)
+            self.assertEqual(mapper.call_count,1)
+            raw = b",5,,native-vox,VOX HD,DAS1,1\n"
+            digest = hashlib.sha256(raw).hexdigest()
+            data["staged"]["sha256"] = digest
+            data["last_verification"].update(actual_base64=base64.b64encode(raw).decode(),
+                                             sha256=digest,expected_sha256=digest)
+            cache.validated(data)
+            self.assertEqual(cache.mapped(report,"satellite")["number"],5)
+            self.assertEqual(mapper.call_count,2)
+            cache.clear()
+            self.assertIsNone(cache.key)
+            self.assertEqual(cache.rows,())
+            self.assertIsNone(cache.mapped(report,"satellite")["number"])
+
+    def test_experimental_list_signature_includes_format_and_group(self):
+        from unittest.mock import patch
+        from fcm_test import tuning
+        from fcm_test.playback import PlaybackListCache
+        data = {"broadcast_experimental_active":True,"broadcast_tuning":{
+            "verified":True,"base64":"fixture","sha256":"digest",
+            "group":"Kabel","channel_count":1,"format":"native"}}
+        cache = PlaybackListCache()
+        with patch.object(tuning,"verified_rows",return_value=[["","1","","id","name","",""]]) as validate:
+            self.assertEqual(len(cache.validated(data)),1)
+            cache.validated(data)
+            self.assertEqual(validate.call_count,1)
+            for field,value in (("format","other"),("group","Antenne"),("channel_count",2)):
+                data["broadcast_tuning"][field]=value
+                cache.validated(data)
+            self.assertEqual(validate.call_count,4)
+
 class StateConditionalProbeTests(unittest.TestCase):
     def test_actual_shell_skips_expensive_commands_in_standby_and_launcher(self):
         import os
