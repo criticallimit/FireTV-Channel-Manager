@@ -80,3 +80,7 @@ For previously confirmed standby on the direct ADB connection, use a compact pow
 ## 1.2.4
 
 Avoid redundant queued control-confirmation reads when an event-triggered snapshot has already confirmed the requested station. Recheck the latest request and its deadline before starting a queued confirmation. Later independent native events retain their own confirmation; missing native events still use the existing bounded control followup. No changes to key dispatch, standby safety interval, regular polling, EPG or maintenance. The overlap case used one snapshot instead of two in simulation, not a measured physical-TV traffic reduction. All 162 automated checks passed on the selected candidate, including 15 HA Core scenarios.
+
+## 1.2.5
+
+Reuse a completed regular playback snapshot when it confirms a queued control request. The simulated overlap now requires one snapshot instead of two; subsequent independent native events remain confirmed separately. Safety intervals, EPG and key dispatch remain unchanged. Passed 124 standard tests and 16 HA Core scenarios. Physical device traffic is not measured.
