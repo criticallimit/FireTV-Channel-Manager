@@ -1091,3 +1091,29 @@ class ProgrammeAliasTests(unittest.TestCase):
         payload = self.payload()
         payload["channels"][1]["programs"][0]["title"] = "Other programme"
         self.assertIsNone(select_programme(payload, "VOX HD", now))
+
+
+class TunerLogDiagnosticTests(unittest.IsolatedAsyncioTestCase):
+    async def test_comparison_is_explicit_and_preserves_playback(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from fcm_test.tuner_diagnostics import inspect_tuner_log
+        native = NativeTunerEventTests().native("1796749199.500", "VOX HD", 91)
+        raw = native + "\nFCM_LOG_EXIT:0\n"
+        manager = types.SimpleNamespace(lock=asyncio.Lock(),
+            playback_report={"name": "ZDF HD", "number": 2, "status": "live_tv"},
+            command=AsyncMock(side_effect=["1796749200", "12-08 18:17:00.000",
+                "FCM_LOG_EXIT:0", raw, raw, "FCM_LOG_EXIT:1", raw]))
+        report = await inspect_tuner_log(manager)
+        self.assertEqual(report["sensor"]["name"], "ZDF HD")
+        self.assertEqual(manager.playback_report["name"], "ZDF HD")
+        self.assertEqual(report["reports"]["retained_reference"]["latest_native"]["name"], "VOX HD")
+        self.assertFalse(report["reports"]["short_global_3000"]["matches_reference_recent_events"])
+        self.assertTrue(report["reports"]["native_tags"]["matches_reference_recent_events"])
+        self.assertFalse(report["reports"]["native_tags_epoch_window"]["matches_reference_recent_events"])
+        self.assertTrue(report["reports"]["native_tags_local_window"]["matches_reference_recent_events"])
+        self.assertEqual(manager.command.await_count, 7)
+        for call in manager.command.await_args_list:
+            self.assertNotIn("logcat -c", call.args[0])
+            self.assertNotIn("input keyevent", call.args[0])
+        self.assertFalse(manager.lock.locked())

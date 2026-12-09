@@ -155,3 +155,12 @@ inspect_traffic:
       name: Fire-TV-IP (optional bei einem Gerät)
       selector:
         text:
+
+inspect_tuner_log:
+  name: TV-Tuner – Log-Abfragen vergleichen
+  description: Einmalige, lesende Diagnose. Vergleicht die bisherige Abfrage mit dem vollständigen Verlauf und nativen Tag- und Zeitfiltern. Während der Diagnose nicht umschalten. Keine Änderung der laufenden Erkennung.
+  fields:
+    host:
+      name: Fire-TV-IP (optional bei einem Gerät)
+      selector:
+        text:
