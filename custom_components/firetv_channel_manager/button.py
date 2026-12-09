@@ -110,11 +110,12 @@ class Manager:
     async def set_power(self, expected):
         if expected not in ("on", "off"):
             raise ValueError("Invalid power state")
-        if await self.power_state() == expected:
-            return
         if expected == "on" and getattr(self, "transport", None) is not None:
+            # ADB may be unreachable in standby. Never make WOL wait for a read.
             await self.transport.wake()
             await self.wait_power("on", timeout=40)
+            return
+        if await self.power_state() == expected:
             return
         if expected == "on":
             try:
@@ -140,6 +141,17 @@ class Manager:
         """Prefer the paired remote interface for explicit switch presses only."""
         entry = self.hass.config_entries.async_get_entry(self.entry_id)
         if expected == "on":
+            if self.transport is not None:
+                try:
+                    await self.set_power("on")
+                    return
+                except HomeAssistantError:
+                    if self.cancel:
+                        raise
+                    if await wake_via_dial(self.hass, entry):
+                        await self.wait_power("on", timeout=40)
+                        return
+                    raise
             if await wake_via_dial(self.hass, entry):
                 try:
                     await self.wait_power("on", timeout=10)

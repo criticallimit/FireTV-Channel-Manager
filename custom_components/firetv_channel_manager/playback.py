@@ -127,9 +127,9 @@ def observed_power(section):
 
 def publish_power(manager, state):
     """Retain the latest confirmed state, not an inference from connection loss."""
-    if state not in ("on", "off"):
-        return
-    manager.observed_power = state
+    manager.power_confirmed = state in ("on", "off")
+    if manager.power_confirmed:
+        manager.observed_power = state
     listener = getattr(manager, "power_observed", None)
     if listener is not None:
         listener(state)
@@ -381,6 +381,8 @@ class PlaybackReader:
             except (HomeAssistantError, OSError, ValueError):
                 # An ADB failure must not discard the last observed session.
                 # On reconnection, compare session and replay retained events.
+                if getattr(self.manager, "transport", None) is not None:
+                    publish_power(self.manager, None)
                 self.recover_history = True
                 raise
             finally:

@@ -1,6 +1,7 @@
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity import DeviceInfo
+from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.core import callback
 from .playback import publish_power
@@ -11,13 +12,14 @@ DOMAIN = "firetv_channel_manager"
 async def async_setup_entry(hass, entry, async_add_entities):
     async_add_entities([TelevisionSwitch(entry, hass.data[DOMAIN][entry.entry_id])])
 
-class TelevisionSwitch(SwitchEntity):
+class TelevisionSwitch(SwitchEntity, RestoreEntity):
     _attr_should_poll = False
     _attr_has_entity_name = True
     _attr_name = "Fernseher"
     _attr_icon = "mdi:television"
     _attr_is_on = None
     _attr_available = False
+    _attr_assumed_state = False
 
     def __init__(self, entry, manager):
         self.manager = manager
@@ -27,16 +29,18 @@ class TelevisionSwitch(SwitchEntity):
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
         if self.manager.transport is not None:
-            self.manager.power_observed = self._apply_power
-            # The sensor platform may have completed its initial sample first.
-            # Unknown remains actionable so Wake-on-LAN is still possible.
+            last = await self.async_get_last_state()
             self._attr_available = True
-            self._attr_is_on = None
+            self._attr_assumed_state = True
+            if last is not None and last.state in ("on", "off"):
+                self._attr_is_on = last.state == "on"
+            self.manager.power_observed = self._apply_power
+            # A concurrent startup sample takes priority over restored state.
             state = getattr(self.manager, "observed_power", None)
             if state in ("on", "off"):
-                self._apply_power(state)
-            else:
-                self.async_write_ha_state()
+                self._attr_is_on = state == "on"
+                self._attr_assumed_state = not getattr(self.manager, "power_confirmed", True)
+            self.async_write_ha_state()
             return
         self.async_on_remove(async_track_state_change_event(
             self.hass, [self.manager.entity], self._source_changed
@@ -51,10 +55,15 @@ class TelevisionSwitch(SwitchEntity):
     @callback
     def _apply_power(self, state):
         if state not in ("on", "off"):
+            # Keep the last known state, but offer both explicit commands.
+            if not self._attr_assumed_state:
+                self._attr_assumed_state = True
+                self.async_write_ha_state()
             return
         value = state == "on"
-        if not self._attr_available or self._attr_is_on != value:
+        if not self._attr_available or self._attr_is_on != value or self._attr_assumed_state:
             self._attr_available = True
+            self._attr_assumed_state = False
             self._attr_is_on = value
             self.async_write_ha_state()
 

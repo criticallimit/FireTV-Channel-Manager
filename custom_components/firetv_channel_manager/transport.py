@@ -1,11 +1,13 @@
 """Independent local ADB transport and Wake-on-LAN, no HA ADB service."""
 import asyncio
 import ipaddress
+import logging
 import re
 import socket
 from pathlib import Path
 from homeassistant.exceptions import HomeAssistantError
 
+_LOGGER = logging.getLogger(__name__)
 ADB_PORT = 5555
 MAC_PATTERN = re.compile(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", re.I)
 
@@ -76,11 +78,30 @@ def magic_packet(mac):
     return b"\xff" * 6 + bytes.fromhex(mac.replace(":", "")) * 16
 
 
-def send_magic(mac):
+def wake_broadcast(host, adapters):
+    """Use the longest matching enabled IPv4 network, never assume /24."""
+    target = ipaddress.IPv4Address(host)
+    matches = set()
+    for adapter in adapters:
+        if not adapter.get("enabled"):
+            continue
+        for ip in adapter.get("ipv4", ()):
+            net = ipaddress.IPv4Network(f"{ip['address']}/{ip['network_prefix']}", strict=False)
+            if target in net and net.prefixlen < 31:
+                matches.add(net)
+    if matches:
+        prefix = max(n.prefixlen for n in matches)
+        addresses = {str(n.broadcast_address) for n in matches if n.prefixlen == prefix}
+        if len(addresses) == 1:
+            return addresses.pop()
+    return "255.255.255.255"
+
+
+def send_magic(mac, broadcast_address="255.255.255.255"):
     packet = magic_packet(mac)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-        sock.sendto(packet, ("255.255.255.255", 9))
+        sock.sendto(packet, (broadcast_address, 9))
 
 
 def load_signer(directory):
@@ -164,14 +185,28 @@ class DirectADB:
         return {"host": self.host, "manufacturer": lines[1].strip(),
                 "model": lines[2].strip(), "mac": self.mac}
 
+    async def send_wake_packet(self):
+        """Send one magic packet independently of ADB and report its destination."""
+        if not self.mac:
+            raise HomeAssistantError("Keine Wake-on-LAN-MAC-Adresse gespeichert.")
+        from homeassistant.components import network
+        adapters = await network.async_get_adapters(self.hass)
+        address = wake_broadcast(self.host, adapters)
+        try:
+            await self.hass.async_add_executor_job(send_magic, self.mac, address)
+        except OSError as exc:
+            raise HomeAssistantError(f"Wake-on-LAN an {address}:9 fehlgeschlagen: {type(exc).__name__}") from exc
+        _LOGGER.info("Wake-on-LAN-Paket an %s:9 gesendet (TV %s)", address, self.host)
+        return {"host": self.host, "mac": self.mac, "broadcast_address": address,
+                "broadcast_port": 9, "sent": True, "power_confirmed": False}
+
     async def wake(self):
-        """Send WOL if known, then attempt the normal ADB wake key."""
-        if self.mac:
-            try:
-                await self.hass.async_add_executor_job(send_magic, self.mac)
-            except OSError:
-                # ADB can still wake a device whose network stays available.
-                pass
+        """Send WOL before any ADB attempt; then use the discrete wake key."""
+        try:
+            await self.send_wake_packet()
+        except HomeAssistantError as exc:
+            # ADB can still wake a device whose network stays available.
+            _LOGGER.warning("Wake-on-LAN: %s", exc)
         for attempt in range(5):
             try:
                 async with asyncio.timeout(12):

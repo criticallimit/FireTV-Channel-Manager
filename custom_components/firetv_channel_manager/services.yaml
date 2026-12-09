@@ -137,3 +137,12 @@ usb_cleanup:
       name: Fire-TV-IP (optional bei einem Gerät)
       selector:
         text:
+
+wake_packet:
+  name: Wake-on-LAN-Paket testen
+  description: Sendet genau ein Magic Packet ohne ADB oder HTTPS und meldet das Sendeziel. Die tatsächliche Einschaltung wird dadurch nicht bestätigt.
+  fields:
+    host:
+      name: Fire-TV-IP (optional bei einem Gerät)
+      selector:
+        text:

@@ -26,6 +26,10 @@ module("homeassistant.components.switch", SwitchEntity=SwitchEntity)
 module("homeassistant.exceptions", HomeAssistantError=RuntimeError)
 module("homeassistant.helpers")
 module("homeassistant.helpers.entity", DeviceInfo=lambda **kw: kw)
+class RestoreEntity:
+    async def async_get_last_state(self):
+        return getattr(self, "restored_state", None)
+module("homeassistant.helpers.restore_state", RestoreEntity=RestoreEntity)
 module("homeassistant.helpers.event", async_track_state_change_event=lambda *a: None)
 module("homeassistant.core", callback=lambda f: f)
 from fcm_power_test.playback import PlaybackReader, observed_power, publish_power
@@ -60,7 +64,8 @@ async def main():
     assert switch.writes == writes
     manager.command.return_value = sample("mWakefulness=Awake\nmWakefulness=Asleep")
     await reader.read()
-    assert switch._attr_is_on is True and switch.writes == writes
+    assert switch._attr_is_on is True and switch._attr_assumed_state
+    assert switch.writes == writes + 1
     async with manager.lock:
         assert (await reader.read())["status"] == "busy"
     assert switch._attr_is_on is True
@@ -77,10 +82,16 @@ async def main():
     del manager.observed_power
     second = TelevisionSwitch(entry, manager)
     await second.async_added_to_hass()
-    assert second._attr_available and second._attr_is_on is None
+    assert second._attr_available and second._attr_is_on is None and second._attr_assumed_state
+    restored = TelevisionSwitch(entry, manager)
+    restored.restored_state = types.SimpleNamespace(state="off")
+    await restored.async_added_to_hass()
+    assert restored._attr_available and restored._attr_is_on is False and restored._attr_assumed_state
+    await restored.async_will_remove_from_hass()
+    manager.power_observed = second._apply_power
     manager.command.return_value = sample("mWakefulness=Awake")
     await reader.read()
-    assert second._attr_is_on is True
+    assert second._attr_is_on is True and not second._attr_assumed_state
     assert observed_power("mWakefulness=Dreaming") == "on"
     assert observed_power("") is None
     print("Confirmed power propagation, both setup orders, standby, non-live TV, busy and ambiguous samples; no additional ADB read.")
