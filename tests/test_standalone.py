@@ -59,7 +59,7 @@ ha_client.async_get_clientsession = lambda hass: hass.http_session
 sys.modules[ha_client.__name__] = ha_client
 
 from fcm_standalone.config_flow import ConfigFlow, TurnstileOptionsFlow
-from fcm_standalone.transport import DirectADB, load_signer, wake_broadcast, send_magic, magic_packet
+from fcm_standalone.transport import DirectADB, load_signer, send_magic
 
 
 class StandaloneTests(unittest.IsolatedAsyncioTestCase):
@@ -160,26 +160,32 @@ class StandaloneTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(transport.command.await_count, 2)
         transport.send_wake_packet.assert_awaited_once()
 
-    async def test_wake_packet_uses_real_subnet_without_adb(self):
-        adapters = [{"enabled": True, "ipv4": [{"address": "192.168.178.12", "network_prefix": 24}]}]
-        components = types.ModuleType("homeassistant.components")
-        components.network = types.SimpleNamespace(async_get_adapters=AsyncMock(return_value=adapters))
+    async def test_wake_packet_targets_configured_tv_ip_without_adb(self):
         hass = types.SimpleNamespace(async_add_executor_job=AsyncMock())
         transport = DirectADB(hass, "192.168.178.85", "02:11:22:33:44:55")
         transport.command = AsyncMock()
-        with patch.dict(sys.modules, {"homeassistant.components": components}):
-            report = await transport.send_wake_packet()
-        hass.async_add_executor_job.assert_awaited_once_with(send_magic, transport.mac, "192.168.178.255")
+        report = await transport.send_wake_packet()
+        hass.async_add_executor_job.assert_awaited_once_with(send_magic, transport.mac, transport.host)
         transport.command.assert_not_awaited()
-        self.assertEqual(report["broadcast_address"], "192.168.178.255")
+        self.assertEqual(report["broadcast_address"], transport.host)
+        self.assertEqual(report["broadcast_port"], 9)
+        self.assertTrue(report["sent"])
         self.assertFalse(report["power_confirmed"])
-        self.assertEqual(wake_broadcast("192.168.1.20", adapters), "255.255.255.255")
-        adapters[0]["ipv4"][0] = {"address": "192.168.2.10", "network_prefix": 23}
-        self.assertEqual(wake_broadcast("192.168.3.20", adapters), "192.168.3.255")
-        with patch("fcm_standalone.transport.socket.socket") as sock:
-            send_magic(transport.mac, "192.168.178.255")
-            sock.return_value.__enter__.return_value.sendto.assert_called_once_with(
-                magic_packet(transport.mac), ("192.168.178.255", 9))
+        with patch("fcm_standalone.transport.wakeonlan.send_magic_packet") as sender:
+            send_magic(transport.mac, transport.host)
+            sender.assert_called_once_with(transport.mac, ip_address=transport.host, port=9)
+
+    async def test_wake_packet_preserves_other_configured_ip_and_reports_errors(self):
+        hass = types.SimpleNamespace(async_add_executor_job=AsyncMock(side_effect=OSError("network")))
+        transport = DirectADB(hass, "10.0.0.25", "02:11:22:33:44:55")
+        with self.assertRaisesRegex(RuntimeError, "10.0.0.25:9"):
+            await transport.send_wake_packet()
+        hass.async_add_executor_job.assert_awaited_once_with(send_magic, transport.mac, "10.0.0.25")
+        hass.async_add_executor_job.reset_mock()
+        transport.mac = None
+        with self.assertRaisesRegex(RuntimeError, "MAC-Adresse"):
+            await transport.send_wake_packet()
+        hass.async_add_executor_job.assert_not_awaited()
 
     async def test_optional_pairing_preserves_other_options(self):
         flow = TurnstileOptionsFlow()

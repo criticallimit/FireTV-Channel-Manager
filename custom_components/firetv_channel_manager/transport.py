@@ -3,7 +3,7 @@ import asyncio
 import ipaddress
 import logging
 import re
-import socket
+import wakeonlan
 from pathlib import Path
 from homeassistant.exceptions import HomeAssistantError
 
@@ -71,37 +71,9 @@ def arp_mac(host):
     return next(iter(matches)) if len(matches) == 1 else None
 
 
-def magic_packet(mac):
-    mac = normalize_mac(mac)
-    if mac is None:
-        raise ValueError("MAC-Adresse ungültig.")
-    return b"\xff" * 6 + bytes.fromhex(mac.replace(":", "")) * 16
-
-
-def wake_broadcast(host, adapters):
-    """Use the longest matching enabled IPv4 network, never assume /24."""
-    target = ipaddress.IPv4Address(host)
-    matches = set()
-    for adapter in adapters:
-        if not adapter.get("enabled"):
-            continue
-        for ip in adapter.get("ipv4", ()):
-            net = ipaddress.IPv4Network(f"{ip['address']}/{ip['network_prefix']}", strict=False)
-            if target in net and net.prefixlen < 31:
-                matches.add(net)
-    if matches:
-        prefix = max(n.prefixlen for n in matches)
-        addresses = {str(n.broadcast_address) for n in matches if n.prefixlen == prefix}
-        if len(addresses) == 1:
-            return addresses.pop()
-    return "255.255.255.255"
-
-
-def send_magic(mac, broadcast_address="255.255.255.255"):
-    packet = magic_packet(mac)
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-        sock.sendto(packet, (broadcast_address, 9))
+def send_magic(mac, address):
+    """Use the same library and explicit TV IP as HA's verified wake action."""
+    wakeonlan.send_magic_packet(mac, ip_address=address, port=9)
 
 
 def load_signer(directory):
@@ -189,9 +161,9 @@ class DirectADB:
         """Send one magic packet independently of ADB and report its destination."""
         if not self.mac:
             raise HomeAssistantError("Keine Wake-on-LAN-MAC-Adresse gespeichert.")
-        from homeassistant.components import network
-        adapters = await network.async_get_adapters(self.hass)
-        address = wake_broadcast(self.host, adapters)
+        # Use the configured TV IP, not a computed subnet broadcast.
+        # This reproduces the successful HA wake_on_lan.send_magic_packet test.
+        address = self.host
         try:
             await self.hass.async_add_executor_job(send_magic, self.mac, address)
         except OSError as exc:
