@@ -72,3 +72,7 @@ The passive `firetv_channel_manager.inspect_traffic` action reads counters witho
 ## 1.2.2
 
 Sender-list synchronization and restore temporarily suspend the native event stream and use the exclusive sequential ADB path. After completion or failure, a fresh playback sample restores normal monitoring. Disconnected TCP sockets are detected immediately rather than blocking the event loop until the read deadline. Unconfirmed commands are never replayed. The previous stable versions remain available. These changes passed 150 automated tests including Home Assistant Core 2026.12.0 with a simulated TCP timeout; the exact cause of the originally reported physical-TV timeout has not been independently established.
+
+## 1.2.3
+
+For previously confirmed standby on the direct ADB connection, use a compact power-and-clock probe instead of transferring the full playback shell script. Regular standby safety checks remain at 60 seconds; native event refreshes still use the full playback probe. An awake or invalid compact result immediately triggers the full probe, and transport failures retain the existing recovery path. In automated tests, the quiet standby outbound command shrank from 1124 to 164 UTF-8 bytes (85.4%); this is not a measurement of total network traffic. No adaptive 120-second standby interval is enabled. All 156 automated checks passed on the selected candidate, including the actual HA scheduler with a simulated TV. Physical device traffic and timing remain unverified.
