@@ -1053,39 +1053,27 @@ class ProgrammeRefreshIntervalTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(services.async_call.await_count, count)
 
 
-class DirectProgrammeStepTests(unittest.IsolatedAsyncioTestCase):
-    async def test_next_previous_sparse_slots_and_no_dpad(self):
+class NativeProgrammeKeyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_native_channel_keys_without_https_or_programme_list(self):
         import asyncio
-        from unittest.mock import AsyncMock, patch
+        from unittest.mock import AsyncMock
         from fcm_test.controls import press_remote_key
-        from fcm_test.tuning import step_programme
-        rows = [["", str(n), "", str(n), str(n), "", ""] for n in (1, 6, 12, 1049)]
-        report = {"status":"live_tv","number":6,"number_source":"verified_channel_list","reception":"satellite"}
-        manager = types.SimpleNamespace(lock=asyncio.Lock(), cancel=False, playback_report=report,
-            store=types.SimpleNamespace(async_load=AsyncMock(return_value={})),
-            remote_number_https=AsyncMock(return_value=True), remote_https=AsyncMock(),
-            command=AsyncMock(), power_state=AsyncMock())
-        with patch("fcm_test.tuning.verified_rows", return_value=rows):
+        manager = types.SimpleNamespace(lock=asyncio.Lock(), transport=object(),
+            remote_https=AsyncMock(), remote_number_https=AsyncMock(),
+            command=AsyncMock(return_value="SENT"), power_state=AsyncMock(return_value="on"))
+        await press_remote_key(manager, "channel_up")
+        await press_remote_key(manager, "channel_down")
+        self.assertEqual([x.args[0] for x in manager.command.await_args_list],
+            ["input keyevent 166 && echo SENT", "input keyevent 167 && echo SENT"])
+        self.assertEqual(manager.power_state.await_count, 2)
+        manager.remote_https.assert_not_awaited()
+        manager.remote_number_https.assert_not_awaited()
+        manager.power_state.return_value = "off"
+        with self.assertRaises(RuntimeError):
             await press_remote_key(manager, "channel_up")
-            await press_remote_key(manager, "channel_up")
-            await press_remote_key(manager, "channel_up")
-            self.assertEqual([x.args[0] for x in manager.remote_number_https.await_args_list], [12,1049,1])
-            self.assertEqual(report["number"],6)
-            # A newly observed position always supersedes the request cursor.
-            manager.playback_report={**report,"number":12}
-            await press_remote_key(manager,"channel_down")
-            manager.remote_number_https.assert_awaited_with(6)
-            manager.playback_report={**report,"status":"off"}
-            with self.assertRaises(RuntimeError):
-                await press_remote_key(manager,"channel_up")
-            manager.playback_report={**report,"number_source":"native_display_number"}
-            with self.assertRaises(RuntimeError):
-                await press_remote_key(manager,"channel_down")
-            manager.playback_report=report
-            manager.remote_number_https.side_effect=RuntimeError("HTTP 403")
-            with self.assertRaises(RuntimeError):
-                await press_remote_key(manager,"channel_up")
-            self.assertIsNone(manager._step_cursor)
-            manager.remote_https.assert_not_awaited()
-            manager.command.assert_not_awaited()
-            manager.power_state.assert_not_awaited()
+        self.assertEqual(manager.command.await_count, 2)
+        manager.power_state.return_value = "on"
+        manager.command.return_value = ""
+        with self.assertRaises(RuntimeError):
+            await press_remote_key(manager, "channel_down")
+        self.assertEqual(manager.command.await_count, 3)

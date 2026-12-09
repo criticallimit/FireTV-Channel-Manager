@@ -95,6 +95,8 @@ async def verify_lock_contention():
             entered.set()
             await finish.wait()
             return sample("mWakefulness=Awake")
+        if cmd == "input keyevent 166 && echo SENT":
+            return "SENT"
         raise AssertionError("Unexpected ADB command")
     async def remote_https(action):
         calls.append(action)
@@ -131,7 +133,10 @@ async def verify_lock_contention():
     assert not manager.lock.locked() and not manager.playback_reading
     async with control_access(manager):
         assert manager.lock.locked()
-    print("Remote key waits for actual reader, executes once; maintenance remains protected; cancelled read releases lock.")
+    await press_remote_key(manager, "channel_up")
+    assert calls[-1] == "input keyevent 166 && echo SENT"
+    manager.power_state.assert_awaited_once()
+    print("Remote key waits for actual reader; native channel key works; maintenance remains protected; cancelled read releases lock.")
 
 asyncio.run(main())
 asyncio.run(verify_lock_contention())

@@ -57,5 +57,13 @@ async def check_dispatch():
     mgr.power_state.assert_not_awaited()
     await press_remote_key(mgr,"live_tv")
     mgr.command.assert_awaited_once_with(direct_remote_command("live_tv"))
+    mgr.command.reset_mock()
+    mgr.remote_https.reset_mock()
+    mgr.power_state.return_value = "on"
+    await press_remote_key(mgr,"channel_up")
+    await press_remote_key(mgr,"channel_down")
+    assert [x.args[0] for x in mgr.command.await_args_list] == [
+        "input keyevent 166 && echo SENT", "input keyevent 167 && echo SENT"]
+    mgr.remote_https.assert_not_awaited()
 asyncio.run(check_dispatch())
-print("Explicit Live-TV launch guard; channel controls cannot fall back to ADB.")
+print("Explicit Live-TV and channel controls use ADB; HTTPS volume does not fall back.")

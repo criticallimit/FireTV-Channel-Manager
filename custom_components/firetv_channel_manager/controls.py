@@ -12,8 +12,8 @@ REMOTE_KEYS = {
     "live_tv": (170, "Live-TV", "mdi:television-classic"),
 }
 
-# The Xiaomi opens a navigation overlay on D-pad Up/Down. Use a
-# verified adjacent programme number instead of those navigation keys.
+# Programme +/- use the previously working native ADB channel keys.
+# HTTPS volume and mute remain strict, with no ADB fallback.
 HTTPS_KEYS = {"volume_up": "volume_up", "volume_down": "volume_down", "mute": "mute"}
 
 
@@ -33,16 +33,13 @@ async def press_remote_key(manager, kind):
     if kind not in REMOTE_KEYS:
         raise HomeAssistantError("Unbekannte Fernbedienungstaste.")
     async with control_access(manager):
-        if kind in ("channel_up", "channel_down"):
-            from .tuning import step_programme
-            await step_programme(manager, 1 if kind == "channel_up" else -1)
-            return
         https = getattr(manager, "remote_https", None)
         if kind in HTTPS_KEYS:
             if https is None or not await https(HTTPS_KEYS[kind]):
                 raise HomeAssistantError("HTTPS-Steuerung nicht verfügbar. Kein ADB-Ersatzbefehl.")
             return
-        # The explicit Live-TV launch is not a fallback for an HTTPS command.
+        # Live-TV and native channel keys are explicitly assigned to ADB.
+        # Programme +/- retain the exact power guard and key dispatch from beta.10.
         if kind == "live_tv" and getattr(manager, "transport", None) is not None:
             result = await manager.command(direct_remote_command(kind))
             if "TV_OFF" in result.splitlines():

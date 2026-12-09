@@ -159,49 +159,6 @@ async def tune_number(manager, number):
         return await tune_verified(manager, number, matches[0][4], None)
 
 
-async def step_programme(manager, direction):
-    """Use only the verified order and confirmed playback position.
-
-    The caller owns control_access. A short-lived dispatch cursor supports
-    consecutive button presses between regular read-only status samples.
-    It is never published as the actual TV state.
-    """
-    from .playback import verified_list_kind
-    if direction not in (-1, 1):
-        raise HomeAssistantError("Ungültige Programmrichtung.")
-    report = getattr(manager, "playback_report", {}) or {}
-    current = report.get("number")
-    if (report.get("status") != "live_tv" or
-            report.get("number_source") != "verified_channel_list" or
-            type(current) is not int):
-        manager._step_cursor = None
-        raise HomeAssistantError("Aktueller Programmplatz noch nicht eindeutig erkannt.")
-    data = await manager.store.async_load() or {}
-    if verified_list_kind(data) != report.get("reception"):
-        manager._step_cursor = None
-        raise HomeAssistantError("Empfangsart stimmt nicht mit der verifizierten Senderliste überein.")
-    rows = sorted(verified_rows(data), key=lambda row: int(row[1]))
-    positions = [int(row[1]) for row in rows]
-    if current not in positions:
-        manager._step_cursor = None
-        raise HomeAssistantError("Aktueller Programmplatz nicht in der verifizierten Senderliste.")
-    # Use the last requested target only while the identical observed slot
-    # remains unchanged and the acknowledgement is recent. A new confirmed
-    # position (including external changes) always wins.
-    cursor = getattr(manager, "_step_cursor", None)
-    if (cursor and cursor[0] == report.get("reception") and cursor[1] == current
-            and cursor[2] in positions and monotonic() - cursor[3] < 15):
-        origin = cursor[2]
-    else:
-        origin = current
-    target = rows[(positions.index(origin) + direction) % len(rows)]
-    number = int(target[1])
-    manager.cancel = False
-    result = await tune_verified(manager, number, target[4], None)
-    manager._step_cursor = (report.get("reception"), current, number, monotonic())
-    return result
-
-
 def live_tv_guard():
     """Same existing power/foreground check for both command transports."""
     return (
@@ -224,7 +181,6 @@ async def tune_verified(manager, number, name, channel_id):
     if manager.cancel:
         raise HomeAssistantError("Senderwahl abgebrochen.")
     numeric_command(number)
-    manager._step_cursor = None
     https = getattr(manager, "remote_number_https", None)
     if https is None or not await https(number):
         raise HomeAssistantError("HTTPS-Programmwahl nicht verfügbar. Kein ADB-Ersatzbefehl.")
