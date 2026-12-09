@@ -88,6 +88,18 @@ class PlaybackCoordinator(DataUpdateCoordinator):
         if self.manager.transport is not None:
             self.manager.transport.events_enabled = False
 
+    def suspend_for_maintenance(self):
+        """An intentional stream stop is not a transport failure."""
+        self.event_policy.stream_lost()
+        self.event_policy.take_request()
+        self.update_interval = playback_interval(getattr(self.manager, "playback_report", {}))
+
+    def resume_after_maintenance(self):
+        if not self.event_closed:
+            # The worker waits until run_operation releases the manager lock.
+            self.event_policy.pending = True
+            self.event_refresh.request()
+
     def _event_ready(self, epoch):
         if not self.event_closed:
             self.event_policy.stream_ready(epoch)

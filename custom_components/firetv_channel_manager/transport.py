@@ -103,6 +103,7 @@ class DirectADB:
         self.lock = asyncio.Lock()
         self.traffic = TrafficCounters()
         self.events_enabled = False
+        self.maintenance_active = False
         self.event_capable = False
         self.event_stream = None
         self.event_retry_at = 0.0
@@ -122,7 +123,8 @@ class DirectADB:
                 self.signer = await self.hass.async_add_executor_job(
                     load_signer, self.hass.config.path(".storage", "firetv_channel_manager_keys"))
         self.event_failed_on_connection = False
-        self.event_capable = self.events_enabled and monotonic() >= self.event_retry_at
+        self.event_capable = (self.events_enabled and not self.maintenance_active
+                              and monotonic() >= self.event_retry_at)
         if self.event_capable:
             from .event_transport import event_device
             self.device = event_device(self.host, ADB_PORT)
@@ -147,7 +149,8 @@ class DirectADB:
         # Only attach to a successful existing connection, never wake the TV.
         from .event_stream import NativeEventStream
         async with self.lock:
-            if not self.events_enabled or self.device is None or not self.device.available:
+            if (not self.events_enabled or self.maintenance_active or
+                    self.device is None or not self.device.available):
                 return
             if self.event_stream is not None:
                 return
@@ -187,6 +190,24 @@ class DirectADB:
                 await device.close()
             except Exception:
                 pass
+
+    async def begin_maintenance(self):
+        """Use only the original sequential ADB path during an exclusive operation.
+
+        The caller holds the manager lock. Cancel and discard the whole event
+        connection before any maintenance command; never open a second socket.
+        """
+        async with self.lock:
+            self.maintenance_active = True
+            try:
+                if self.event_capable or self.event_stream is not None:
+                    await self._close()
+            except BaseException:
+                self.maintenance_active = False
+                raise
+
+    def end_maintenance(self):
+        self.maintenance_active = False
 
     async def close(self):
         # Disable the callbacks before waiting for a current command.

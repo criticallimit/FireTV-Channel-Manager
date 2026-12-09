@@ -22,8 +22,16 @@ async def run_operation(manager, operation):
     if manager.lock.locked():
         raise HomeAssistantError("Sicherung läuft bereits")
     async with manager.lock:
+        transport = getattr(manager, "transport", None)
+        coordinator = getattr(manager, "traffic_coordinator", None)
+        isolated = False
         try:
             if operation in ("transfer", "original"):
+                if transport is not None:
+                    await transport.begin_maintenance()
+                    isolated = True
+                    if coordinator is not None:
+                        coordinator.suspend_for_maintenance()
                 manager.cancel = False
                 try:
                     await asyncio.wait_for(
@@ -38,3 +46,8 @@ async def run_operation(manager, operation):
         except Exception as exc:
             manager.notify("Sicherung gestoppt: " + str(exc))
             raise HomeAssistantError(str(exc)) from exc
+        finally:
+            if isolated:
+                transport.end_maintenance()
+                if coordinator is not None:
+                    coordinator.resume_after_maintenance()

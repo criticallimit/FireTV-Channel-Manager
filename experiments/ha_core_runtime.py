@@ -37,6 +37,7 @@ sys.modules[pkg.__name__] = pkg
 from fcm_ha_core.sensor import PlaybackCoordinator
 from fcm_ha_core.transport import DirectADB
 from fcm_ha_core.event_stream import COMMAND
+from fcm_ha_core.operations import run_operation
 
 
 class SimulatedTV(Television):
@@ -116,6 +117,68 @@ async def session(*, standby=False, epg_boundary=None):
 
 
 class CoreTests(unittest.IsolatedAsyncioTestCase):
+    async def test_sync_and_restore_isolate_maintenance_and_resume_events(self):
+        async with session() as (hass, entry, tv, transport, c, changes, calls):
+            await eventually(lambda: c.event_policy.ready and c.event_refresh.task is not None
+                             and c.event_refresh.task.done())
+            manager = c.manager
+            initial_failures = transport.event_failures
+            manager.notify = lambda message: None
+            invocations = []
+            async def sync(*, original):
+                invocations.append(original)
+                self.assertTrue(manager.lock.locked())
+                self.assertTrue(transport.maintenance_active)
+                self.assertIsNone(transport.event_stream)
+                self.assertFalse(transport.event_capable)
+                before = tv.snapshots
+                # These are actual ADB commands on the simulated TV.
+                for _ in range(3):
+                    self.assertEqual(await manager.command("input keyevent 166 && echo SENT"), "SENT\n")
+                    self.assertFalse(transport.event_capable)
+                await asyncio.sleep(.25)
+                self.assertEqual(tv.snapshots, before)
+                self.assertFalse(c.event_policy.ready)
+                self.assertIsNone(transport.event_stream)
+            manager.synchronize = sync
+            for operation in ("transfer", "original"):
+                previous_stream = transport.event_stream
+                await run_operation(manager, operation)
+                self.assertTrue(previous_stream.task.done())
+                self.assertFalse(transport.maintenance_active)
+                await eventually(lambda: c.event_policy.ready and c.event_refresh.task is not None
+                                 and c.event_refresh.task.done())
+                self.assertTrue(transport.event_capable)
+                self.assertIsNot(transport.event_stream, previous_stream)
+            self.assertEqual(invocations, [False, True])
+            self.assertEqual(tv.keys, 6)
+            self.assertEqual(transport.event_failures, initial_failures)
+
+    async def test_failed_maintenance_does_not_repeat_and_restores_events(self):
+        async with session() as (hass, entry, tv, transport, c, changes, calls):
+            await eventually(lambda: c.event_policy.ready and c.event_refresh.task is not None
+                             and c.event_refresh.task.done())
+            manager = c.manager
+            messages = []
+            manager.notify = messages.append
+            async def sync(*, original):
+                self.assertTrue(transport.maintenance_active)
+                tv.disconnect_on_key = True
+                await manager.command("input keyevent 166 && echo SENT")
+            manager.synchronize = sync
+            from homeassistant.exceptions import HomeAssistantError
+            with self.assertRaises(HomeAssistantError):
+                await run_operation(manager, "transfer")
+            self.assertEqual(tv.keys, 1)
+            self.assertFalse(transport.maintenance_active)
+            self.assertTrue(any("Sicherung gestoppt" in message for message in messages))
+            tv.disconnect_on_key = False
+            await eventually(lambda: c.event_policy.ready and c.event_refresh.task is not None
+                             and c.event_refresh.task.done())
+            self.assertEqual(tv.keys, 1)
+            self.assertTrue(transport.event_capable)
+
+
     async def test_real_service_registry_keeps_maintenance_without_retired_diagnostics(self):
         # Load the actual package entry point from the same directory as the
         # Core-tested coordinator (including when testing the release ZIP).
