@@ -125,6 +125,9 @@ class TelevisionSwitch(SwitchEntity, RestoreEntity):
             self.manager.cancel = False
             set_power = getattr(self.manager, "set_remote_power", self.manager.set_power)
             if self.manager.transport is not None:
+                started = getattr(self.manager, "power_control_started", None)
+                if started is not None:
+                    started()
                 try:
                     await set_power(expected)
                 except (Exception, asyncio.CancelledError):

@@ -378,6 +378,77 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(c.data["status"],"off")
             self.assertEqual(tv.keys,0)
 
+    async def test_silent_wake_uses_actual_safety_timer_and_revokes_proof(self):
+        # Accelerate only the policy constants in this test. Use real HA
+        # scheduling rather than explicitly asking the coordinator to refresh.
+        with patch("fcm_ha_core.event_policy.STANDBY_FALLBACK", 2), \
+             patch("fcm_ha_core.event_policy.HEALTHY_STANDBY_CHECK", 4):
+            async with session() as (hass, entry, tv, transport, c, changes, calls):
+                await eventually(lambda: c.event_policy.ready and c.event_refresh.task is not None
+                                 and c.event_refresh.task.done())
+                for t in (1,3,5):
+                    tv.t = t
+                    tv.power = "Asleep"
+                    await tv.event((lifecycle(t,"power_screen_state","[0,1,0,0]")+"\n").encode())
+                    await eventually(lambda: c.data.get("status") == "off")
+                    if t == 5:
+                        break
+                    tv.t = t+1
+                    tv.power = "Awake"
+                    tv.history.append(native(t+1,"VOX HD"))
+                    await tv.event((lifecycle(t+1,"power_screen_broadcast_done","[1,10,1]")+"\n"+tv.history[-1]+"\n").encode())
+                    await eventually(lambda: c.data.get("number") == 8)
+                self.assertEqual(c.event_policy.standby.cycles,2)
+                self.assertEqual(c.update_interval.total_seconds(),4)
+                await eventually(lambda: c.event_refresh.task.done())
+                before = tv.snapshots
+                tv.t = 10
+                tv.power = "Awake"
+                tv.history.append(native(10,"RTL HD"))
+                # No event delivery and no socket failure. Only the scheduled
+                # safety poll can discover this wake.
+                await eventually(lambda: c.data.get("number") == 3, timeout=7)
+                self.assertGreater(tv.snapshots,before)
+                self.assertTrue(c.event_policy.ready)
+                self.assertEqual(c.event_policy.standby.cycles,0)
+                self.assertEqual(c.update_interval.total_seconds(),15)
+                tv.t = 11
+                tv.power = "Asleep"
+                await tv.event((lifecycle(11,"power_screen_state","[0,1,0,0]")+"\n").encode())
+                await eventually(lambda: c.data.get("status") == "off")
+                self.assertEqual(c.update_interval.total_seconds(),2)
+
+    async def test_event_attribution_is_task_local_and_power_command_revokes_before_dispatch(self):
+        async with session() as (hass, entry, tv, transport, c, changes, calls):
+            await eventually(lambda: c.event_policy.ready and c.event_refresh.task is not None
+                             and c.event_refresh.task.done())
+            evidence = c.event_policy.standby
+            evidence.cycles = 2
+            from fcm_ha_core.switch import TelevisionSwitch
+            async def set_power(expected):
+                self.assertEqual(evidence.cycles,0)
+                self.assertTrue(evidence.explicit_transition)
+            c.manager.set_power = set_power
+            c.manager.set_remote_power = set_power
+            switch = TelevisionSwitch(entry,c.manager)
+            await switch._execute_change("off")
+            self.assertEqual(evidence.cycles,0)
+            # Hold the coordinator lock while the event worker queues.
+            # A different task must not be credited as an event confirmation.
+            observed = []
+            original = c.event_policy.snapshot
+            def snapshot(*args, **kwargs):
+                observed.append(kwargs.get("event_confirmation"))
+                return original(*args, **kwargs)
+            with patch.object(c.event_policy,"snapshot",side_effect=snapshot):
+                async with c._debounced_refresh.async_lock():
+                    task = asyncio.create_task(c._refresh_from_event())
+                    await eventually(lambda: c.event_confirmation_task is task)
+                    await c._async_update_data()
+                    self.assertEqual(observed,[False])
+                await task
+                self.assertEqual(observed,[False,True])
+
     async def test_real_epg_boundary_does_not_query_tv(self):
         boundary = datetime.now(timezone.utc) + timedelta(seconds=3)
         async with session(epg_boundary=boundary) as (hass, entry, tv, transport, c, changes, calls):

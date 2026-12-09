@@ -1,4 +1,5 @@
 """Current broadcast sensors sharing one read-only polling coordinator."""
+import asyncio
 import logging
 from datetime import timedelta
 
@@ -59,7 +60,7 @@ class PlaybackCoordinator(DataUpdateCoordinator):
         self.event_policy = EventPolicy()
         self.event_closed = False
         self.event_attach_task = None
-        self.event_confirmation = False
+        self.event_confirmation_task = None
         self.event_refresh = EventRefresh(
             policy=self.event_policy, refresh=self._refresh_from_event,
             idle=self._wait_for_manager, spawn=lambda coro: entry.async_create_background_task(
@@ -69,6 +70,7 @@ class PlaybackCoordinator(DataUpdateCoordinator):
             manager.transport.events_enabled = True
         entry.async_on_unload(self.close_events)
         self.manager.traffic_coordinator = self
+        self.manager.power_control_started = self.event_policy.standby.explicit_control
         self.manager.power_refresh = self.request_power_refresh
         self.control_followup = ControlFollowup(
             refresh=self.async_refresh,
@@ -80,11 +82,11 @@ class PlaybackCoordinator(DataUpdateCoordinator):
         entry.async_on_unload(self.control_followup.close)
 
     async def _refresh_from_event(self):
-        self.event_confirmation = True
+        self.event_confirmation_task = asyncio.current_task()
         try:
             await self.async_refresh()
         finally:
-            self.event_confirmation = False
+            self.event_confirmation_task = None
 
     async def _wait_for_manager(self):
         async with self.manager.lock:
@@ -177,7 +179,8 @@ class PlaybackCoordinator(DataUpdateCoordinator):
                 clock = self.reader.last_device_clock
                 if clock is not None:
                     self.event_policy.snapshot(report, self.reader.tracker.last_event, clock,
-                                               event_confirmation=self.event_confirmation)
+                                               event_confirmation=(
+                                                   asyncio.current_task() is self.event_confirmation_task))
                 else:
                     self.event_policy.invalidate()
                 self.update_interval = timedelta(seconds=self.event_policy.interval) if clock is not None else playback_interval(report)

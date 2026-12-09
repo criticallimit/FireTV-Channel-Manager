@@ -79,6 +79,9 @@ def _register_tune_service(hass):
         if manager.transport is None:
             raise HomeAssistantError("Direkte Fire-TV-Verbindung erforderlich.")
         # Explicit wake only; no ADB query, no background polling.
+        started = getattr(manager, "power_control_started", None)
+        if started is not None:
+            started()
         return await manager.transport.send_wake_packet()
 
     async def handle_cancel(call):
