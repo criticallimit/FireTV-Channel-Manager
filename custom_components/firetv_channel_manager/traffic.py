@@ -1,6 +1,7 @@
 """In-memory traffic counters. No I/O, raw command storage, or payload logging."""
 from datetime import datetime, timezone
 from time import monotonic
+from .playback import STANDBY_COMMAND
 
 CATEGORIES = ("playback_regular", "playback_history_or_diagnostic", "power_status", "other")
 COUNTERS = ("attempts", "shell_calls", "succeeded", "failed", "cancelled",
@@ -8,7 +9,7 @@ COUNTERS = ("attempts", "shell_calls", "succeeded", "failed", "cancelled",
 
 
 def category(command):
-    if command.startswith("echo FCM_POWER;") and "logcat" not in command:
+    if command == STANDBY_COMMAND:
         return "power_status"
     if command.startswith("echo FCM_POWER;"):
         return ("playback_regular" if ("logcat -d -t 3000 -v epoch" in command

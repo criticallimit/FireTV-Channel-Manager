@@ -1186,6 +1186,41 @@ class CompactStandbyTests(PlaybackReaderRecoveryTests):
         self.assertLess(new,old/3)
         print(f"Quiet standby command bytes: {old} -> {new}; not TCP wire bytes")
 
+    async def test_invalid_short_sample_falls_back_without_accepting_false_off(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from fcm_test.playback import PlaybackReader, CURRENT_COMMAND, STANDBY_COMMAND, incremental_command
+        first = self.raw(self.sections("",clock="1796749200",power="Asleep"))
+        full = self.raw(self.sections(NativeTunerEventTests().native("1796749259.500","VOX HD",91),clock="1796749260"))
+        for short in ("incomplete",self.raw(self.sections("",clock="1796749100",power="Asleep")),
+                      self.raw(self.sections("",clock="",power="Asleep")),
+                      self.raw(self.sections("",clock="1796749260",power="Asleep\nmWakefulness=Awake"))):
+            manager = types.SimpleNamespace(lock=asyncio.Lock(),command=AsyncMock(side_effect=[first,short,full]),
+                store=types.SimpleNamespace(async_load=AsyncMock(return_value={}),async_save=AsyncMock()))
+            reader = PlaybackReader(manager)
+            self.assertEqual((await reader.read(standby_only=True))["status"],"off")
+            self.assertEqual((await reader.read(standby_only=True))["name"],"VOX HD")
+            self.assertEqual([x.args[0] for x in manager.command.await_args_list],
+                             [CURRENT_COMMAND,STANDBY_COMMAND,incremental_command(1796749200)])
+
+    async def test_short_transport_error_is_not_replayed(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from fcm_test.playback import PlaybackReader, STANDBY_COMMAND
+        from homeassistant.exceptions import HomeAssistantError
+        first = self.raw(self.sections("",clock="1796749200",power="Asleep"))
+        manager = types.SimpleNamespace(lock=asyncio.Lock(),
+            command=AsyncMock(side_effect=[first,HomeAssistantError("TCP timeout")]),
+            store=types.SimpleNamespace(async_load=AsyncMock(return_value={}),async_save=AsyncMock()))
+        reader = PlaybackReader(manager)
+        await reader.read()
+        with self.assertRaisesRegex(HomeAssistantError,"TCP timeout"):
+            await reader.read(standby_only=True)
+        self.assertEqual(manager.command.await_count,2)
+        self.assertEqual(manager.command.await_args.args[0],STANDBY_COMMAND)
+        self.assertTrue(reader.recover_history)
+        self.assertIsNone(reader.last_device_clock)
+
 class StateConditionalProbeTests(unittest.TestCase):
     def test_actual_shell_skips_expensive_commands_in_standby_and_launcher(self):
         import os

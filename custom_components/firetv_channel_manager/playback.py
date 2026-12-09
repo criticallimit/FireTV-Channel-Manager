@@ -404,12 +404,17 @@ class PlaybackReader:
                     # Only accept a complete, positively off result with a
                     # valid, non-reversed device clock. A short query cannot
                     # prove the currently selected channel after wake.
-                    short = parse_probe(await self.manager.command(STANDBY_COMMAND))
-                    short_clock = sample_clock(short)
-                    if (observed_power(short["power"]) == "off"
-                            and short_clock is not None
-                            and (previous_clock is None or short_clock >= previous_clock)):
-                        sections = short
+                    raw = await self.manager.command(STANDBY_COMMAND)
+                    try:
+                        short = parse_probe(raw)
+                    except HomeAssistantError:
+                        short = None
+                    if short is not None:
+                        short_clock = sample_clock(short)
+                        if (observed_power(short["power"]) == "off"
+                                and short_clock is not None
+                                and (previous_clock is None or short_clock >= previous_clock)):
+                            sections = short
                 if sections is None:
                     sections = parse_probe(await self.manager.command(command))
                 clock = sample_clock(sections)

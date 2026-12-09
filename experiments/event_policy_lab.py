@@ -54,7 +54,7 @@ class Simulation:
         self.last_report = {}
         self.wake_since = None
 
-    def sample(self, t, event="", power="Awake", live=True, *, event_confirmation=False):
+    def sample(self, t, event="", power="Awake", live=True):
         self.reads += 1
         self.policy.take_request()
         self.last_report = self.tracker.update(sections(t, event, power, live),
@@ -63,8 +63,7 @@ class Simulation:
             self.wake_since = EPOCH+t
         elif self.last_report["status"] in ("live_tv", "not_live_tv"):
             self.wake_since = None
-        self.policy.snapshot(self.last_report, self.tracker.last_event, EPOCH+t,
-                             event_confirmation=event_confirmation)
+        self.policy.snapshot(self.last_report, self.tracker.last_event, EPOCH+t)
         return self.last_report
 
     def train(self):
@@ -157,133 +156,6 @@ class Tests(unittest.TestCase):
         self.assertEqual(s.policy.interval,120)
         self.assertLessEqual(count,40)
         print(f"Virtual live-TV hour: {count} snapshots (10 event-triggered), baseline 240; no physical-TV claim")
-
-
-
-class StandbyTests(unittest.TestCase):
-    def train(self, s):
-        p = s.policy
-        p.stream_ready(EPOCH)
-        s.sample(0,native(-1))
-        for t in (1,3):
-            p.event(lifecycle(t,"power_screen_state","[0,1,0,0]"))
-            s.sample(t,power="Asleep",event_confirmation=True)
-            self.assertEqual(p.interval,60)
-            p.event(lifecycle(t+1,"power_screen_broadcast_done","[1,10,1]"))
-            s.sample(t+1,native(t+1),event_confirmation=True)
-        self.assertEqual(p.standby.cycles,2)
-        p.event(lifecycle(5,"power_screen_state","[0,1,0,0]"))
-        s.sample(5,power="Asleep",event_confirmation=True)
-        self.assertEqual(p.interval,120)
-
-    def test_virtual_standby_hour_reduces_checks_and_detects_wake(self):
-        s = Simulation()
-        self.train(s)
-        initial = s.reads
-        for t in range(125,3606,120):
-            s.sample(t,power="Asleep")
-        self.assertEqual(s.reads-initial,30)
-        s.policy.event(lifecycle(3607,"power_screen_state","[1,1,0,0]"))
-        self.assertEqual(s.sample(3607,native(3607),event_confirmation=True)["status"],"live_tv")
-        print("Virtual quiet standby hour: 30 vs 60 scheduled snapshots; conditional, not physical measurement")
-
-    def test_unmatched_wake_and_disconnect_revoke_standby_proof(self):
-        for loss in (False,True):
-            s = Simulation()
-            self.train(s)
-            if loss:
-                s.policy.stream_lost()
-                self.assertEqual(s.policy.interval,60)
-            else:
-                s.sample(20,native(20))  # wake detected by fallback, no event
-                self.assertEqual(s.policy.standby.cycles,0)
-                s.sample(21,power="Asleep")
-                self.assertEqual(s.policy.interval,60)
-
-    def test_explicit_control_wrong_direction_and_stale_hints_do_not_qualify(self):
-        for bad in ("explicit","wrong","stale","poll"):
-            s = Simulation()
-            p = s.policy
-            p.stream_ready(EPOCH)
-            s.sample(0,native(-1))
-            for t in (1,10,20):
-                p.event(lifecycle(t,"power_screen_state","[0,1,0,0]"))
-                s.sample(t,power="Asleep",event_confirmation=True)
-                if bad == "explicit":
-                    p.standby.explicit_control()
-                p.event(lifecycle(t+1,"power_screen_state","[0,1,0,0]" if bad=="wrong" else "[1,1,0,0]"))
-                at = t+8 if bad=="stale" else t+1
-                s.sample(at,native(at),event_confirmation=bad!="poll")
-                self.assertEqual(p.standby.cycles,0)
-            s.sample(40,power="Asleep")
-            self.assertEqual(p.interval,60)
-
-
-class StandbySoakTests(unittest.TestCase):
-    def test_virtual_three_days_with_missed_wake_and_requalification(self):
-        # Exercise the production policy for three consecutive eight-hour
-        # standby periods. No sleeps, no physical-TV traffic measurement.
-        # Deliberately omit the wake hint on day two and restart the listener
-        # on day three. Never credit a poll-discovered wake as event evidence.
-        s = Simulation()
-        p = s.policy
-        p.stream_ready(EPOCH)
-        s.sample(0,native(-1))
-
-        def transition(t, off, *, delivered=True):
-            if delivered:
-                p.event(lifecycle(t,"power_screen_state",
-                                  "[0,1,0,0]" if off else "[1,1,0,0]"))
-            return s.sample(t,"" if off else native(t),
-                            power="Asleep" if off else "Awake",
-                            event_confirmation=delivered)
-
-        def train(t):
-            for start in (t,t+2):
-                transition(start,True)
-                self.assertEqual(p.interval,60)
-                transition(start+1,False)
-            self.assertEqual(p.standby.cycles,2)
-
-        train(1)
-        counts = []
-        for day in range(3):
-            start = 10 + day*86400
-            if day == 2:
-                p.stream_lost()
-                p.stream_ready(EPOCH+start-10)
-                s.sample(start-10,native(start-10))
-                self.assertEqual(p.standby.cycles,0)
-                train(start-8)
-            transition(start,True)
-            self.assertEqual(p.interval,120)
-            initial = s.reads
-            deadline = start+p.interval
-            duration = 8*3600
-            # Quiet scheduled checks, no events or extra commands.
-            while deadline <= start+duration:
-                s.sample(deadline,power="Asleep")
-                self.assertEqual(p.interval,120)
-                deadline += p.interval
-            counts.append(s.reads-initial)
-            if day == 1:
-                # A wake immediately after the final poll is deliberately
-                # not delivered. The next bounded safety sample finds it.
-                wake_time = start+duration+1
-                self.assertGreater(deadline,wake_time)
-                self.assertLessEqual(deadline-wake_time,120)
-                report = s.sample(deadline,native(wake_time))
-                self.assertEqual(report["status"],"live_tv")
-                self.assertEqual(p.standby.cycles,0)
-                transition(deadline+1,True)
-                self.assertEqual(p.interval,60)
-                transition(deadline+2,False)
-            else:
-                report = transition(start+duration+1,False)
-                self.assertEqual(report["status"],"live_tv")
-        self.assertEqual(counts,[240,240,240])
-        print("Virtual three-day soak: 720 qualified standby checks vs 1440 at 60s; missed wake bounded by 120s; restart requalification verified")
-
 
 
 if __name__ == "__main__":
