@@ -3,10 +3,15 @@ from homeassistant import config_entries
 from homeassistant.helpers import entity_registry
 from homeassistant.exceptions import HomeAssistantError
 from .transport import DirectADB, validated_host
+from .turnstile import OPTION, start_pairing, finish_pairing
 
 
 class ConfigFlow(config_entries.ConfigFlow, domain="firetv_channel_manager"):
     VERSION = 1
+
+    @staticmethod
+    def async_get_options_flow(config_entry):
+        return TurnstileOptionsFlow()
 
     def _entry_host(self, entry):
         host = entry.data.get("host")
@@ -69,3 +74,36 @@ class ConfigFlow(config_entries.ConfigFlow, domain="firetv_channel_manager"):
 
     async def async_step_reconfigure(self, user_input=None):
         return await self._setup_ip(user_input, self._get_reconfigure_entry())
+
+
+class TurnstileOptionsFlow(config_entries.OptionsFlow):
+    """Optional PIN pairing; no reload of ADB or existing entities."""
+
+    async def async_step_init(self, user_input=None):
+        errors = {}
+        if user_input is not None:
+            if user_input.get("pair", True):
+                try:
+                    self._fingerprint = await start_pairing(self.hass, self.config_entry.data.get("host"))
+                    return await self.async_step_pin()
+                except HomeAssistantError:
+                    errors["base"] = "turnstile_connect"
+            else:
+                options = dict(self.config_entry.options)
+                options.pop(OPTION, None)
+                return self.async_create_entry(title="", data=options)
+        return self.async_show_form(step_id="init",
+            data_schema=vol.Schema({vol.Required("pair", default=True): bool}), errors=errors)
+
+    async def async_step_pin(self, user_input=None):
+        errors = {}
+        if user_input is not None:
+            try:
+                pairing = await finish_pairing(self.hass, self.config_entry.data.get("host"),
+                                               self._fingerprint, user_input["pin"])
+            except HomeAssistantError:
+                errors["base"] = "turnstile_pin"
+            else:
+                return self.async_create_entry(title="", data={**self.config_entry.options, OPTION: pairing})
+        return self.async_show_form(step_id="pin",
+            data_schema=vol.Schema({vol.Required("pin"): str}), errors=errors)

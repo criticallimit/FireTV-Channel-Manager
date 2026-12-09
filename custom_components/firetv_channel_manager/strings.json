@@ -25,5 +25,27 @@
       "already_configured": "Gerät bereits eingerichtet.",
       "reconfigure_successful": "Verbindung aktualisiert."
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Fire-TV-Fernbedienung koppeln",
+        "description": "Fernseher einschalten. Aktiviert die optionale lokale HTTPS-Verbindung und zeigt eine PIN am Fernseher an. Deaktivieren entfernt nur die lokal gespeicherte Kopplung.",
+        "data": {
+          "pair": "PIN anzeigen und koppeln"
+        }
+      },
+      "pin": {
+        "title": "PIN bestätigen",
+        "description": "Vierstelligen Code vom Fernseher eingeben.",
+        "data": {
+          "pin": "PIN"
+        }
+      }
+    },
+    "error": {
+      "turnstile_connect": "HTTPS-Kopplung nicht erreichbar. Fernseher einschalten und erneut versuchen.",
+      "turnstile_pin": "PIN oder HTTPS-Verbindung nicht bestätigt. Bei abgelaufener PIN Einrichtung neu starten."
+    }
   }
 }
