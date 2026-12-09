@@ -4,6 +4,7 @@ Only the television is simulated. No live TV, no release, no user credentials.
 Run with HA Core 2026.12.0 and the integration's existing dependencies.
 """
 import asyncio
+import os
 import sys
 import types
 import unittest
@@ -26,7 +27,11 @@ from homeassistant.core import HomeAssistant, SupportsResponse
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
 pkg = types.ModuleType("fcm_ha_core")
-pkg.__path__ = [str(Path(__file__).resolve().parents[1] / "custom_components/firetv_channel_manager")]
+package_dir = Path(os.environ.get("FCM_PACKAGE_DIR") or
+                   Path(__file__).resolve().parents[1] / "custom_components/firetv_channel_manager").resolve()
+assert (package_dir / "manifest.json").is_file(), package_dir
+pkg.__path__ = [str(package_dir)]
+print("Testing integration from", package_dir, flush=True)
 sys.modules[pkg.__name__] = pkg
 from fcm_ha_core.sensor import PlaybackCoordinator
 from fcm_ha_core.transport import DirectADB
