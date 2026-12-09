@@ -7,7 +7,14 @@ import asyncio
 from contextlib import asynccontextmanager
 import unittest
 
-from adb_shell.adb_device_async import AdbDeviceTcpAsync, _AdbIOManagerAsync
+from adb_shell.adb_device_async import AdbDeviceAsync, AdbDeviceTcpAsync, _AdbIOManagerAsync
+from adb_shell.transport.tcp_transport_async import TcpTransportAsync
+from adb_shell.auth.keygen import keygen
+from adb_shell.auth.sign_pythonrsa import PythonRSASigner
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding, utils
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from adb_mux_lab import frame, read_packet
 
 
@@ -23,8 +30,19 @@ class SplitWriteExperiment(_AdbIOManagerAsync):
             await self._send(msg, adb_info)
 
 
+class EOFTransport(TcpTransportAsync):
+    """Avoid a spinning reader on EOF with an unlimited idle-stream timeout."""
+    async def bulk_read(self, numbytes, transport_timeout_s):
+        data = await super().bulk_read(numbytes, transport_timeout_s)
+        if not data:
+            raise ConnectionError("ADB peer disconnected")
+        return data
+
+
 class Peer:
-    def __init__(self):
+    def __init__(self, public_key=None):
+        self.public_key = public_key
+        self.authenticated = 0
         self.connections = 0
         self.writer = None
         self.event_ids = None
@@ -47,6 +65,14 @@ class Peer:
         try:
             cmd, version, _, _ = await read_packet(reader)
             assert cmd == b"CNXN"
+            if self.public_key is not None:
+                token = b"\x7f" * 20
+                await self.send(b"AUTH", 1, 0, token)
+                auth, kind, _, signature = await read_packet(reader)
+                assert auth == b"AUTH" and kind == 2
+                self.public_key.verify(signature, token, padding.PKCS1v15(),
+                                       utils.Prehashed(hashes.SHA1()))
+                self.authenticated += 1
             await self.send(b"CNXN", version, 4096, b"device::\0")
             while True:
                 cmd, local, remote, data = await read_packet(reader)
@@ -59,7 +85,8 @@ class Peer:
                     else:
                         self.control_open.set()
                         self.command_count += 1
-                        await self.send(b"WRTE", remote, local, data[:-1] + b"\n")
+                        if data != b"shell:stall\0":
+                            await self.send(b"WRTE", remote, local, data[:-1] + b"\n")
                 elif cmd == b"OKAY":
                     if (remote, local) != self.event_ids:
                         await self.send(b"CLSE", remote, local)
@@ -130,6 +157,76 @@ class ActualLibraryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(peer.connections, 1)
             await peer.event(b"VOX HD\n")
             self.assertEqual(await asyncio.wait_for(idle, 1), b"VOX HD\n")
+
+
+class LifecycleTests(unittest.IsolatedAsyncioTestCase):
+    async def test_authenticated_idle_disconnect_and_reconnect(self):
+        # Use the production signer's actual key format and verify the signature,
+        # not just an unconditional AUTH success from the fake endpoint.
+        with TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "adbkey")
+            keygen(path)
+            signer = PythonRSASigner.FromRSAKeyPath(path)
+            public = serialization.load_pem_private_key(Path(path).read_bytes(), None).public_key()
+            peer = Peer(public)
+            server = await asyncio.start_server(peer.run, "127.0.0.1", 0)
+            transport = EOFTransport("127.0.0.1", server.sockets[0].getsockname()[1])
+            device = AdbDeviceAsync(transport, default_transport_timeout_s=None, banner="research")
+            device._io_manager = SplitWriteExperiment(transport)
+            stream = idle = None
+            try:
+                self.assertTrue(await device.connect(rsa_keys=[signer], transport_timeout_s=2,
+                                                     read_timeout_s=2, auth_timeout_s=2))
+                self.assertEqual(peer.authenticated, 1)
+                stream = device.streaming_shell("events", read_timeout_s=float("inf"), decode=False)
+                self.assertEqual(await asyncio.wait_for(anext(stream), 1), b"READY\n")
+                idle = asyncio.create_task(anext(stream))
+                # Idle longer than a short command's timeout without heartbeats.
+                await asyncio.sleep(.35)
+                self.assertFalse(idle.done())
+                self.assertEqual(peer.command_count, 0)
+                self.assertEqual(await asyncio.wait_for(device.shell("echo test",
+                    transport_timeout_s=.15, read_timeout_s=.15), 1), "shell:echo test\n")
+                self.assertFalse(idle.done())
+                self.assertEqual(peer.connections, 1)
+                # Disconnect must terminate the infinite read instead of spinning.
+                peer.writer.close()
+                await peer.writer.wait_closed()
+                with self.assertRaises(ConnectionError):
+                    await asyncio.wait_for(idle, 1)
+                await stream.aclose()
+                await asyncio.wait_for(device.close(), 1)
+                self.assertFalse(device.available)
+                # Same key and client can reconnect after closing the old socket.
+                self.assertTrue(await device.connect(rsa_keys=[signer], transport_timeout_s=2,
+                                                     read_timeout_s=2, auth_timeout_s=2))
+                self.assertEqual(await asyncio.wait_for(device.shell("echo after"), 1),
+                                 "shell:echo after\n")
+                self.assertEqual(peer.connections, 2)
+                self.assertEqual(peer.authenticated, 2)
+                self.assertFalse(peer.errors)
+            finally:
+                if idle is not None and not idle.done():
+                    idle.cancel()
+                    await asyncio.gather(idle, return_exceptions=True)
+                if stream is not None:
+                    await stream.aclose()
+                await asyncio.wait_for(device.close(), 2)
+                server.close()
+                await server.wait_closed()
+
+    async def test_missing_command_response_requires_bounded_abort(self):
+        async with session(split=True) as (peer, device, idle, tasks):
+            command = asyncio.create_task(device.shell("stall"))
+            tasks.append(command)
+            # The request reaches the peer, but no response comes back.
+            await asyncio.wait_for(peer.control_open.wait(), 1)
+            with self.assertRaises(TimeoutError):
+                await asyncio.wait_for(command, .2)
+            self.assertTrue(command.cancelled())
+            self.assertEqual(peer.command_count, 1)
+            # Never silently replay an unconfirmed command. Context teardown
+            # cancels the stream before closing the shared connection.
 
 
 if __name__ == "__main__":
