@@ -25,7 +25,7 @@ COMMAND_PATHS = frozenset("/v1/FireTV?action=" + action for action in COMMANDS)
 
 
 class NotSent(HomeAssistantError):
-    """Connection failed before sending a command; ADB fallback is safe."""
+    """Connection failed before sending a command."""
 class ConnectionNotSent(NotSent):
     """Connection could not be established; a DIAL reactivation is safe."""
 
@@ -211,34 +211,35 @@ async def paired_post(hass, entry, pairing, path, *, body=None, reconnect=False)
 
 
 async def send_command(hass, entry, action, *, reconnect=False):
-    """One explicit command. Return False only if no command was dispatched.
-
-    An HTTP acknowledgement does not prove a physical state change. Never
-    replay an uncertain non-idempotent command via ADB.
-    """
+    """Strict HTTPS command; no ADB fallback. A 2xx is dispatch only."""
     if action not in COMMANDS:
-        return False
+        raise HomeAssistantError("Unbekannter HTTPS-Steuerbefehl.")
     pairing = configured_pairing(entry)
     if pairing is None:
-        return False
+        raise HomeAssistantError("HTTPS-Kopplung fehlt oder ist ungültig. Bitte PIN-Kopplung prüfen.")
     host, fingerprint, token = pairing
+    path = "/v1/FireTV?action=" + action
+    # Explicit press/release supported by the remote protocol. Do not retry
+    # an uncertain keyDown, and do not hold the key artificially.
+    navigation = action in ("dpad_up", "dpad_down")
     try:
-        status, payload = await paired_post(hass, entry, pairing,
-            "/v1/FireTV?action=" + action, reconnect=reconnect)
+        status, _ = await paired_post(hass, entry, pairing, path,
+            body={"keyActionType": "keyDown"} if navigation else None,
+            reconnect=reconnect)
     except NotSent as exc:
-        _LOGGER.warning("HTTPS %s: %s; sicherer ADB-Ersatzweg", action, exc)
-        return False
-    if 200 <= status < 300:
-        _LOGGER.debug("HTTPS %s: HTTP %s, Versand bestätigt", action, status)
-        return True
-    if status in (401, 403, 404, 405, 501):
-        _LOGGER.warning("HTTPS %s: HTTP %s; sicherer ADB-Ersatzweg", action, status)
-        return False
-    if status == 400 and isinstance(payload, dict) and payload.get("description") in (
-            "Bad arguments supplied", "Bad arguments supplied. Please check inputs.", "Unsupported action", "UnsupportedAction"):
-        _LOGGER.warning("HTTPS %s: HTTP 400 (%s); sicherer ADB-Ersatzweg", action, payload["description"])
-        return False
-    raise HomeAssistantError(f"HTTPS-Steuerbefehl nicht bestätigt (HTTP {status}); keine doppelte Ausführung.")
+        raise HomeAssistantError(f"HTTPS {action}: {exc}") from None
+    if not 200 <= status < 300:
+        raise HomeAssistantError(f"HTTPS {action}: HTTP {status}. Kein ADB-Ersatzbefehl.")
+    if navigation:
+        try:
+            status, _ = await request(hass, host, fingerprint, "POST", path,
+                                      token=token, body={"keyActionType": "keyUp"})
+        except HomeAssistantError as exc:
+            raise HomeAssistantError(f"HTTPS {action}: Loslassen nicht bestätigt: {exc}") from None
+        if not 200 <= status < 300:
+            raise HomeAssistantError(f"HTTPS {action}: Loslassen HTTP {status}; keine Wiederholung.")
+    _LOGGER.debug("HTTPS %s: Versand bestätigt", action)
+    return True
 
 
 async def wake_via_dial(hass, entry):
@@ -259,26 +260,17 @@ async def wake_via_dial(hass, entry):
 
 
 async def send_number(hass, entry, number, *, reconnect=False):
-    """Send the complete programme number via the Fire OS 8 keyboard route.
-
-    A successful HTTP response acknowledges delivery, not a confirmed tune.
-    Fall back only after a definite rejection or failure before dispatch.
-    """
+    """Send all digits once over HTTPS, without fallback."""
     if type(number) is not int or not 1 <= number <= 99999:
         raise HomeAssistantError("Ungültige Programmplatznummer.")
     pairing = configured_pairing(entry)
     if pairing is None:
-        return False
-    host, fingerprint, token = pairing
+        raise HomeAssistantError("HTTPS-Kopplung fehlt oder ist ungültig.")
     try:
         status, _ = await paired_post(hass, entry, pairing, KEYBOARD,
                                   body={"text": str(number)}, reconnect=reconnect)
     except NotSent as exc:
-        _LOGGER.warning("HTTPS-Programmwahl: %s; sicherer ADB-Ersatzweg", exc)
-        return False
-    if 200 <= status < 300:
-        return True
-    if status in (401, 403, 404, 405, 415, 501):
-        _LOGGER.warning("HTTPS-Programmwahl: HTTP %s; sicherer ADB-Ersatzweg", status)
-        return False
-    raise HomeAssistantError(f"HTTPS-Programmwahl nicht bestätigt (HTTP {status}); keine doppelte Eingabe.")
+        raise HomeAssistantError(f"HTTPS-Programmwahl: {exc}") from None
+    if not 200 <= status < 300:
+        raise HomeAssistantError(f"HTTPS-Programmwahl: HTTP {status}. Kein ADB-Ersatzbefehl.")
+    return True

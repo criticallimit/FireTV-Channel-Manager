@@ -182,14 +182,6 @@ async def tune_verified(manager, number, name, channel_id):
         raise HomeAssistantError("Senderwahl abgebrochen.")
     numeric_command(number)
     https = getattr(manager, "remote_number_https", None)
-    if https is not None and await https(number):
-        return {"sent": True, "channel_id": channel_id, "number": number, "name": name}
-    result = await manager.command(fast_tune_command(number))
-    lines = result.splitlines()
-    if "TV_OFF" in lines:
-        raise HomeAssistantError("Fernseher zuerst einschalten.")
-    if "NOT_LIVE_TV" in lines:
-        raise HomeAssistantError("Bitte zuerst Live-TV öffnen. Kein Tastendruck gesendet.")
-    if "SENT" not in lines:
-        raise HomeAssistantError("Senderbefehl konnte nicht gesendet werden.")
+    if https is None or not await https(number):
+        raise HomeAssistantError("HTTPS-Programmwahl nicht verfügbar. Kein ADB-Ersatzbefehl.")
     return {"sent": True, "channel_id": channel_id, "number": number, "name": name}

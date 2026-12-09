@@ -95,10 +95,13 @@ async def verify_lock_contention():
             entered.set()
             await finish.wait()
             return sample("mWakefulness=Awake")
-        assert cmd == direct_remote_command("channel_up")
-        return "SENT"
+        raise AssertionError("Unexpected ADB command")
+    async def remote_https(action):
+        calls.append(action)
+        assert action == "dpad_up"
+        return True
     manager = types.SimpleNamespace(transport=object(), lock=asyncio.Lock(),
-        command=command, power_state=AsyncMock(return_value="on"),
+        command=command, remote_https=remote_https, power_state=AsyncMock(return_value="on"),
         store=types.SimpleNamespace(async_load=AsyncMock(return_value={})))
     reader = PlaybackReader(manager)
     read_task = asyncio.create_task(reader.read())

@@ -40,20 +40,22 @@ with tempfile.TemporaryDirectory() as tmp:
 
 async def check_dispatch():
     mgr = types.SimpleNamespace(transport=object(), lock=asyncio.Lock(),
-        power_state=AsyncMock(), command=AsyncMock(return_value="SENT"))
+        power_state=AsyncMock(), command=AsyncMock(return_value="SENT"),
+        remote_https=AsyncMock(return_value=True))
     await press_remote_key(mgr,"channel_up")
-    mgr.command.assert_awaited_once_with(direct_remote_command("channel_up"))
+    mgr.remote_https.assert_awaited_once_with("dpad_up")
+    mgr.command.assert_not_awaited()
     mgr.power_state.assert_not_awaited()
-    mgr.command.reset_mock()
-    mgr.command.return_value = "TV_OFF"
+    mgr.remote_https.return_value=False
     try:
         await press_remote_key(mgr,"channel_down")
     except RuntimeError:
         pass
     else:
-        raise AssertionError("Off state not rejected")
-    mgr.command.assert_awaited_once()
+        raise AssertionError("Rejected HTTPS command did not fail")
+    mgr.command.assert_not_awaited()
     mgr.power_state.assert_not_awaited()
-
+    await press_remote_key(mgr,"live_tv")
+    mgr.command.assert_awaited_once_with(direct_remote_command("live_tv"))
 asyncio.run(check_dispatch())
-print("Shell guard executed; correct keys, off/unknown rejection, no duplicate calls. Physical Fire OS timing not measured.")
+print("Explicit Live-TV launch guard; channel controls cannot fall back to ADB.")

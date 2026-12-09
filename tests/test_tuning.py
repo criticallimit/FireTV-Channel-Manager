@@ -99,31 +99,24 @@ class TuningTests(unittest.TestCase):
 class RemoteControlTests(unittest.IsolatedAsyncioTestCase):
     async def test_keys_and_lock(self):
         import asyncio
-        from fcm_test.controls import REMOTE_KEYS, press_remote_key
-        class Manager:
-            def __init__(self):
-                self.lock = asyncio.Lock()
-                self.power = "on"
-                self.commands = []
-            async def power_state(self):
-                return self.power
-            async def command(self, command):
-                self.commands.append(command)
-                return "SENT"
-        manager = Manager()
-        for kind, (code, _, _) in REMOTE_KEYS.items():
+        from unittest.mock import AsyncMock
+        from fcm_test.controls import HTTPS_KEYS, press_remote_key
+        manager = types.SimpleNamespace(lock=asyncio.Lock(), remote_https=AsyncMock(return_value=True),
+                                        command=AsyncMock(), power_state=AsyncMock())
+        for kind, action in HTTPS_KEYS.items():
             await press_remote_key(manager, kind)
-            self.assertEqual(manager.commands[-1], f"input keyevent {code} && echo SENT")
-        self.assertEqual(len(manager.commands), 6)
+            manager.remote_https.assert_awaited_with(action)
+        manager.command.assert_not_awaited()
+        manager.power_state.assert_not_awaited()
         async with manager.lock:
             with self.assertRaises(RuntimeError):
                 await press_remote_key(manager, "channel_up")
-        manager.power = "off"
+        manager.remote_https.return_value=False
         with self.assertRaises(RuntimeError):
             await press_remote_key(manager, "volume_up")
         with self.assertRaises(RuntimeError):
             await press_remote_key(manager, "unknown")
-        self.assertEqual(len(manager.commands), 6)
+        manager.command.assert_not_awaited()
 
     async def test_programme_slot_selection(self):
         import asyncio
@@ -143,24 +136,21 @@ class FastTuningTests(unittest.IsolatedAsyncioTestCase):
     async def test_dispatch_in_one_call_without_confirmation(self):
         from unittest.mock import AsyncMock
         from fcm_test.tuning import tune_verified
-        manager = types.SimpleNamespace(cancel=False, command=AsyncMock(return_value="SENT"))
+        manager = types.SimpleNamespace(cancel=False, command=AsyncMock(), remote_number_https=AsyncMock(return_value=True))
         result = await tune_verified(manager, 2, "ZDF HD", "zdf")
         self.assertEqual(result, {"sent": True, "channel_id": "zdf", "number": 2, "name": "ZDF HD"})
-        manager.command.assert_awaited_once()
-        command = manager.command.await_args.args[0]
-        self.assertIn("dumpsys power", command)
-        self.assertIn("dumpsys activity", command)
-        self.assertIn("KEYCODE_2", command)
-        self.assertNotIn("logcat", command)
+        manager.remote_number_https.assert_awaited_once_with(2)
+        manager.command.assert_not_awaited()
 
     async def test_off_and_wrong_activity(self):
         from unittest.mock import AsyncMock
         from fcm_test.tuning import tune_verified
-        for response in ("TV_OFF", "NOT_LIVE_TV", ""):
-            manager = types.SimpleNamespace(cancel=False, command=AsyncMock(return_value=response))
+        for response in ("TV_OFF", "NOT_LIVE_TV", "HTTP 403"):
+            manager = types.SimpleNamespace(cancel=False, command=AsyncMock(),
+                remote_number_https=AsyncMock(side_effect=RuntimeError(response)))
             with self.assertRaises(RuntimeError):
                 await tune_verified(manager, 2, "ZDF HD", "zdf")
-            manager.command.assert_awaited_once()
+            manager.command.assert_not_awaited()
 
     def test_multiple_digits(self):
         from fcm_test.tuning import fast_tune_command
@@ -207,12 +197,13 @@ class CatalogueFastPathTests(unittest.IsolatedAsyncioTestCase):
         data["guide_order"] = [{"id": "de:zdf", "name": "ZDF"}]
         manager.store = types.SimpleNamespace(async_load=AsyncMock(return_value=data))
         manager.lock = asyncio.Lock()
-        manager.command = AsyncMock(return_value="SENT")
+        manager.command = AsyncMock()
+        manager.remote_number_https = AsyncMock(return_value=True)
         result = await tune_channel(manager, "zdf")
         self.assertEqual(result["number"], 2)
         manager.hass.services.async_call.assert_not_awaited()
-        manager.command.assert_awaited_once()
-        self.assertIn("KEYCODE_2", manager.command.await_args.args[0])
+        manager.command.assert_not_awaited()
+        manager.remote_number_https.assert_awaited_once_with(2)
 
 
 class BroadcastOverviewTests(unittest.IsolatedAsyncioTestCase):

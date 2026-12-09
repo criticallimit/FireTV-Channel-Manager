@@ -140,7 +140,7 @@ class Manager:
     async def remote_number_https(self, number):
         entry = self.hass.config_entries.async_get_entry(self.entry_id)
         if self.transport is None or configured_pairing(entry) is None:
-            return False
+            raise HomeAssistantError("HTTPS-Kopplung für Programmwahl fehlt.")
         # Do not type a programme number into another app or when TV is off.
         # This is the existing live-TV guard, not an additional periodic query.
         from .tuning import live_tv_guard
@@ -155,22 +155,19 @@ class Manager:
         return await send_number(self.hass, entry, number, reconnect=True)
 
     async def set_remote_power(self, expected):
-        """Prefer the paired remote interface for explicit switch presses only."""
+        """Explicit switch: HTTP/DIAL wake, HTTPS sleep; ADB read-only verification."""
         entry = self.hass.config_entries.async_get_entry(self.entry_id)
+        if configured_pairing(entry) is None:
+            raise HomeAssistantError("HTTPS-Kopplung fehlt oder ist ungültig.")
         if expected == "on":
-            if await wake_via_dial(self.hass, entry):
-                try:
-                    await self.wait_power("on", timeout=10)
-                    return
-                except HomeAssistantError:
-                    if self.cancel:
-                        raise
-                    # Explicit wake is idempotent; keep the proven WOL/ADB fallback.
+            if not await wake_via_dial(self.hass, entry):
+                raise HomeAssistantError("HTTP-DIAL-Einschalten nicht bestätigt.")
+            await self.wait_power("on", timeout=10)
         elif expected == "off":
-            if await self.remote_https("sleep"):
-                await self.wait_power("off", timeout=30, cancellable=False)
-                return
-        await self.set_power(expected)
+            await self.remote_https("sleep")
+            await self.wait_power("off", timeout=30, cancellable=False)
+        else:
+            raise ValueError("Invalid power state")
 
     async def with_power(self, operation, restore=True):
         initial = await self.power_state()

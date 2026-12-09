@@ -35,10 +35,12 @@ async def press_remote_key(manager, kind):
         raise HomeAssistantError("Unbekannte Fernbedienungstaste.")
     async with control_access(manager):
         https = getattr(manager, "remote_https", None)
-        if kind in HTTPS_KEYS and https is not None:
-            if await https(HTTPS_KEYS[kind]):
-                return
-        if kind in ("channel_up", "channel_down", "live_tv") and getattr(manager, "transport", None) is not None:
+        if kind in HTTPS_KEYS:
+            if https is None or not await https(HTTPS_KEYS[kind]):
+                raise HomeAssistantError("HTTPS-Steuerung nicht verfügbar. Kein ADB-Ersatzbefehl.")
+            return
+        # The explicit Live-TV launch is not a fallback for an HTTPS command.
+        if kind == "live_tv" and getattr(manager, "transport", None) is not None:
             result = await manager.command(direct_remote_command(kind))
             if "TV_OFF" in result.splitlines():
                 raise HomeAssistantError("Fernseher zuerst einschalten.")
