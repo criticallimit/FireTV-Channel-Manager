@@ -48,13 +48,17 @@ class Flow:
 
 ha_config = types.ModuleType("homeassistant.config_entries")
 ha_config.ConfigFlow = Flow
+ha_config.OptionsFlow = Flow
 ha_helpers = types.ModuleType("homeassistant.helpers")
 ha_helpers.entity_registry = types.SimpleNamespace(async_get=lambda hass: hass.registry)
 ha.config_entries = ha_config
 sys.modules["homeassistant.config_entries"] = ha_config
 sys.modules["homeassistant.helpers"] = ha_helpers
+ha_client = types.ModuleType("homeassistant.helpers.aiohttp_client")
+ha_client.async_get_clientsession = lambda hass: hass.http_session
+sys.modules[ha_client.__name__] = ha_client
 
-from fcm_standalone.config_flow import ConfigFlow
+from fcm_standalone.config_flow import ConfigFlow, TurnstileOptionsFlow
 from fcm_standalone.transport import DirectADB, load_signer
 
 
@@ -127,3 +131,20 @@ class StandaloneTests(unittest.IsolatedAsyncioTestCase):
             await transport.wake()
         self.assertEqual(transport.command.await_count, 2)
         hass.async_add_executor_job.assert_awaited_once()
+
+    async def test_optional_pairing_preserves_other_options(self):
+        flow = TurnstileOptionsFlow()
+        flow.hass = object()
+        flow.config_entry = types.SimpleNamespace(data={"host": "192.168.1.20"}, options={"existing": True})
+        pairing = {"host": "192.168.1.20", "fingerprint": "a"*64, "token": "fixture"}
+        with patch("fcm_standalone.config_flow.start_pairing", new_callable=AsyncMock) as start, patch("fcm_standalone.config_flow.finish_pairing", new_callable=AsyncMock) as finish:
+            start.return_value = pairing["fingerprint"]
+            finish.return_value = pairing
+            form = await flow.async_step_init({"pair": True})
+            self.assertEqual(form["step_id"], "pin")
+            result = await flow.async_step_pin({"pin": "0123"})
+            self.assertEqual(result["data"], {"existing": True, "turnstile_pairing": pairing})
+            finish.assert_awaited_once_with(flow.hass, "192.168.1.20", "a"*64, "0123")
+            flow.config_entry.options = result["data"]
+            result = await flow.async_step_init({"pair": False})
+            self.assertEqual(result["data"], {"existing": True})
