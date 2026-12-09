@@ -85,6 +85,8 @@ class PlaybackCoordinator(DataUpdateCoordinator):
     def close_events(self):
         self.event_closed = True
         self.event_refresh.close()
+        if self.manager.transport is not None:
+            self.manager.transport.events_enabled = False
 
     def _event_ready(self, epoch):
         if not self.event_closed:
@@ -101,7 +103,8 @@ class PlaybackCoordinator(DataUpdateCoordinator):
         self.event_policy.stream_lost()
         self.update_interval = playback_interval(getattr(self.manager, "playback_report", {}))
         # Never reconnect solely to revive a stream during standby.
-        if self.event_policy.mode == "off":
+        if (self.event_policy.mode == "off" or
+                getattr(self.manager, "observed_power", None) == "off"):
             self.event_policy.take_request()
         else:
             self.event_refresh.request()
@@ -145,6 +148,12 @@ class PlaybackCoordinator(DataUpdateCoordinator):
                 self._ensure_events(report)
             else:
                 self.update_interval = playback_interval(report)
+                # A control can acquire the manager lock between the event
+                # worker's idle check and the coordinator read. Don't lose
+                # the pending event in that race.
+                if self.event_policy.ready:
+                    self.event_policy.pending = True
+                    self.event_refresh.request()
             if report.get("status") == "off":
                 self.snapshot_off += 1
             elif report.get("status") in ("not_live_tv", "not_broadcast"):

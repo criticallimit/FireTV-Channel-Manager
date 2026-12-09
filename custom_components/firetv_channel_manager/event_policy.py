@@ -32,6 +32,7 @@ class EventPolicy:
         self.transitions = set()
         self.lifecycle = {}
         self.last_stamp = None
+        self.last_clock = None
         self.misses = 0
 
     def stream_ready(self, device_epoch):
@@ -44,6 +45,7 @@ class EventPolicy:
         self.transitions.clear()
         self.lifecycle.clear()
         self.last_stamp = None
+        self.last_clock = None
         self.pending = True  # reconcile after connecting, before trusting new events
 
     def stream_lost(self):
@@ -92,9 +94,14 @@ class EventPolicy:
         self.mode = current
         if not self.ready:
             return
+        if self.last_clock is not None and device_epoch < self.last_clock:
+            self.invalidate()
+            self.tuner.clear()
+            self.lifecycle.clear()
+            self.last_stamp = None
+        self.last_clock = device_epoch
         if current == "unknown":
-            self.confirmed.clear()
-            self.transitions.clear()
+            self.invalidate()
             return
         if previous in ("live", "off", "other") and previous != current:
             group, transition = ("power", "sleep") if current == "off" else (

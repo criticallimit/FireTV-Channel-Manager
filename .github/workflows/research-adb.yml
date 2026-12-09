@@ -7,6 +7,7 @@ on:
       - 'experiments/adb_mux_lab.py'
       - 'experiments/event_policy_lab.py'
       - 'experiments/event_end_to_end.py'
+      - 'experiments/event_runtime_lifecycle.py'
       - 'custom_components/firetv_channel_manager/**'
       - 'tests/**'
       - '.github/workflows/research-adb.yml'
@@ -23,6 +24,7 @@ jobs:
       - run: python experiments/adb_library_concurrency.py
       - run: python experiments/event_policy_lab.py
       - run: python experiments/event_end_to_end.py
+      - run: python experiments/event_runtime_lifecycle.py
       - run: python -m compileall -q custom_components
       - run: python -m unittest discover -s tests -p test_tuning.py -v
       - run: python -m unittest discover -s tests -p test_standalone.py -v

@@ -46,6 +46,9 @@ class Television(Peer):
         self.stream_open = asyncio.Event()
         self.snapshot_started = asyncio.Event()
         self.snapshot_gate = None
+        self.stream_command = STREAM
+        self.stream_marker = b"READY\n"
+        self.suppress_stream_marker = False
 
     def snapshot(self):
         data = sections(self.t, "\n".join(self.history), self.power, self.live)
@@ -78,10 +81,11 @@ class Television(Peer):
                     remote = 1000 + local
                     await self.send(b"OKAY", remote, local)
                     command = data.rstrip(b"\0").decode()
-                    if command == "shell:" + STREAM:
+                    if command == "shell:" + self.stream_command:
                         self.event_ids = (remote, local)
                         self.stream_open.set()
-                        await self.event(b"READY\n")
+                        if not self.suppress_stream_marker:
+                            await self.event(self.stream_marker)
                     elif command.startswith("shell:echo FCM_POWER;"):
                         self.snapshots += 1
                         payload = self.snapshot()

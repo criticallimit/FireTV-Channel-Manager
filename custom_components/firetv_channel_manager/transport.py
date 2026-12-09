@@ -108,6 +108,7 @@ class DirectADB:
         self.event_retry_at = 0.0
         self.event_lost = None
         self.event_failures = 0
+        self.event_failed_on_connection = False
         self.event_bytes = 0
 
     async def _connect(self):
@@ -120,6 +121,7 @@ class DirectADB:
             async with key_lock:
                 self.signer = await self.hass.async_add_executor_job(
                     load_signer, self.hass.config.path(".storage", "firetv_channel_manager_keys"))
+        self.event_failed_on_connection = False
         self.event_capable = self.events_enabled and monotonic() >= self.event_retry_at
         if self.event_capable:
             from .event_transport import event_device
@@ -133,6 +135,9 @@ class DirectADB:
             raise HomeAssistantError("ADB-Verbindung nicht autorisiert.")
 
     def _event_failed(self):
+        if self.event_failed_on_connection or not self.events_enabled:
+            return
+        self.event_failed_on_connection = True
         self.event_retry_at = monotonic() + 120
         self.event_failures += 1
         if self.event_lost is not None:
@@ -144,9 +149,27 @@ class DirectADB:
         async with self.lock:
             if not self.events_enabled or self.device is None or not self.device.available:
                 return
-            if not self.event_capable or self.event_stream is not None:
+            if self.event_stream is not None:
                 return
             self.event_lost = on_lost
+            if not self.event_capable:
+                if monotonic() < self.event_retry_at:
+                    return
+                # Only an awake snapshot schedules this upgrade. Close stock
+                # ADB before opening the event-capable connection.
+                await self._close()
+                try:
+                    async with asyncio.timeout(8):
+                        await self._connect()
+                except asyncio.CancelledError:
+                    await self._close()
+                    raise
+                except Exception:
+                    self._event_failed()
+                    await self._close()
+                    return
+                if not self.event_capable:
+                    return
             self.event_stream = NativeEventStream(self.device, on_ready, on_line, self._event_failed)
             self.event_stream.start()
 
@@ -155,12 +178,8 @@ class DirectADB:
         if stream is not None:
             await stream.stop()
             self.event_bytes += stream.bytes
-            # The next snapshot must invalidate stream evidence, including
-            # when a normal control command rather than the stream fails.
-            if not stream.stopping:
-                raise AssertionError("Stream not stopped")
-            if self.event_lost is not None and self.event_retry_at <= monotonic():
-                self._event_failed()
+            # Intentional shutdown is silent; failure paths invalidate
+            # evidence explicitly before discarding this connection.
         self.event_capable = False
         device, self.device = self.device, None
         if device is not None:
@@ -170,6 +189,9 @@ class DirectADB:
                 pass
 
     async def close(self):
+        # Disable the callbacks before waiting for a current command.
+        self.events_enabled = False
+        self.event_lost = None
         async with self.lock:
             await self._close()
 
@@ -185,6 +207,7 @@ class DirectADB:
                     # A stream may have ended while idle. Never reuse that
                     # connection after a possibly partial packet read.
                     if self.event_stream is not None and self.event_stream.task.done():
+                        self._event_failed()
                         await self._close()
                     await self._connect()
                     stage = "shell"
@@ -195,10 +218,14 @@ class DirectADB:
                     return response
             except asyncio.CancelledError:
                 outcome = "cancelled"
+                if self.event_capable:
+                    self._event_failed()
                 await self._close()
                 raise
             except Exception as exc:
                 self.traffic.record_error(stage, exc)
+                if self.event_capable:
+                    self._event_failed()
                 await self._close()
                 raise HomeAssistantError("ADB-Verbindung/Befehl fehlgeschlagen: " +
                                          type(exc).__name__) from exc
