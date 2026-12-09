@@ -105,25 +105,40 @@ class RemoteControlTests(unittest.IsolatedAsyncioTestCase):
                 self.lock = asyncio.Lock()
                 self.power = "on"
                 self.commands = []
+                self.https_commands = []
+                self.power_reads = 0
             async def power_state(self):
+                self.power_reads += 1
                 return self.power
+            async def remote_https(self, kind):
+                self.https_commands.append(kind)
+                return self.power == "on"
             async def command(self, command):
                 self.commands.append(command)
                 return "SENT"
         manager = Manager()
         for kind, (code, _, _) in REMOTE_KEYS.items():
             await press_remote_key(manager, kind)
-            self.assertEqual(manager.commands[-1], f"input keyevent {code} && echo SENT")
-        self.assertEqual(len(manager.commands), 6)
+            if kind in ("volume_up", "volume_down", "mute"):
+                self.assertIsNone(code)
+                self.assertEqual(manager.https_commands[-1], kind)
+                self.assertEqual(manager.power_reads, 0)
+                self.assertEqual(manager.commands, [])
+            else:
+                self.assertEqual(manager.commands[-1], f"input keyevent {code} && echo SENT")
+        self.assertEqual(manager.https_commands, ["volume_up", "volume_down", "mute"])
+        self.assertEqual(len(manager.commands), 3)
+        self.assertEqual(manager.power_reads, 3)
         async with manager.lock:
             with self.assertRaises(RuntimeError):
                 await press_remote_key(manager, "channel_up")
         manager.power = "off"
-        with self.assertRaises(RuntimeError):
+        with self.assertRaisesRegex(RuntimeError, "Kein ADB-Ersatzbefehl"):
             await press_remote_key(manager, "volume_up")
         with self.assertRaises(RuntimeError):
             await press_remote_key(manager, "unknown")
-        self.assertEqual(len(manager.commands), 6)
+        self.assertEqual(len(manager.commands), 3)
+        self.assertEqual(manager.power_reads, 3)
 
     async def test_programme_slot_selection(self):
         import asyncio

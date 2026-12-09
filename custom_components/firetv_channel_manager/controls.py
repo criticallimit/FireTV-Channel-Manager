@@ -2,11 +2,11 @@
 from homeassistant.exceptions import HomeAssistantError
 from .operations import control_access
 
-# Standard Android TV key codes. Device support is hardware dependent.
+# Audio controls are HTTPS-only; the other keys retain native ADB codes.
 REMOTE_KEYS = {
-    "volume_up": (24, "Lautstärke +", "mdi:volume-plus"),
-    "volume_down": (25, "Lautstärke −", "mdi:volume-minus"),
-    "mute": (164, "Stumm umschalten", "mdi:volume-mute"),
+    "volume_up": (None, "Lautstärke +", "mdi:volume-plus"),
+    "volume_down": (None, "Lautstärke −", "mdi:volume-minus"),
+    "mute": (None, "Stumm umschalten", "mdi:volume-mute"),
     "channel_up": (166, "Programm +", "mdi:chevron-up"),
     "channel_down": (167, "Programm −", "mdi:chevron-down"),
     "live_tv": (170, "Live-TV", "mdi:television-classic"),
@@ -16,10 +16,11 @@ async def press_remote_key(manager, kind):
     if kind not in REMOTE_KEYS:
         raise HomeAssistantError("Unbekannte Fernbedienungstaste.")
     async with control_access(manager):
-        https = getattr(manager, "remote_https", None)
-        if kind in ("volume_up", "volume_down", "mute") and https is not None:
-            if await https(kind):
-                return
+        if kind in ("volume_up", "volume_down", "mute"):
+            https = getattr(manager, "remote_https", None)
+            if https is None or not await https(kind):
+                raise HomeAssistantError("HTTPS-Steuerung nicht verfügbar. Kopplung und TV-Verbindung prüfen. Kein ADB-Ersatzbefehl.")
+            return
         if await manager.power_state() != "on":
             raise HomeAssistantError("Fernseher zuerst einschalten.")
         result = await manager.command(f"input keyevent {REMOTE_KEYS[kind][0]} && echo SENT")

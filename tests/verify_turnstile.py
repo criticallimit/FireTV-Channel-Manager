@@ -43,8 +43,10 @@ async def main():
     else: raise AssertionError("public host")
     # Accepted command, definite rejection and ambiguous delivery are distinct.
     calls.clear()
-    assert await rest.send_command(None, entry, "volume_up")
-    assert calls == [("POST", "/v1/FireTV?action=volume_up", {"token": "test-token"})]
+    for action in ("volume_up", "volume_down", "mute"):
+        assert await rest.send_command(None, entry, action)
+    assert calls == [("POST", "/v1/FireTV?action=" + action, {"token": "test-token"})
+                     for action in ("volume_up", "volume_down", "mute")]
     assert not await rest.send_command(None, entry, "channel_up")
     async def rejected(*args, **kwargs):
         return 403, {"description": "Request uri is unauthorized"}
@@ -67,17 +69,26 @@ async def main():
     from fcm_rest_test.controls import press_remote_key
     manager = types.SimpleNamespace(lock=asyncio.Lock(), remote_https=AsyncMock(return_value=True),
         command=AsyncMock(return_value="SENT"), power_state=AsyncMock(return_value="on"))
-    await press_remote_key(manager, "volume_up")
+    for action in ("volume_up", "volume_down", "mute"):
+        await press_remote_key(manager, action)
     manager.command.assert_not_awaited()
     manager.power_state.assert_not_awaited()
     manager.remote_https.return_value = False
-    await press_remote_key(manager, "mute")
-    manager.command.assert_awaited_once_with("input keyevent 164 && echo SENT")
-    manager.command.reset_mock()
+    for action in ("volume_up", "volume_down", "mute"):
+        try: await press_remote_key(manager, action)
+        except RuntimeError as exc: assert "Kein ADB-Ersatzbefehl" in str(exc)
+        else: raise AssertionError("rejected HTTPS did not fail")
     manager.remote_https.side_effect = RuntimeError("uncertain")
-    try: await press_remote_key(manager, "mute")
-    except RuntimeError: pass
-    else: raise AssertionError("ambiguous command did not fail")
+    for action in ("volume_up", "volume_down", "mute"):
+        try: await press_remote_key(manager, action)
+        except RuntimeError: pass
+        else: raise AssertionError("ambiguous command did not fail")
+    del manager.remote_https
+    for action in ("volume_up", "volume_down", "mute"):
+        try: await press_remote_key(manager, action)
+        except RuntimeError: pass
+        else: raise AssertionError("missing HTTPS did not fail")
     manager.command.assert_not_awaited()
-    print("Pairing, command allowlist, safe fallback and no replay after uncertain delivery verified in fixture.")
+    manager.power_state.assert_not_awaited()
+    print("Pairing, exact audio HTTPS commands and no ADB read or fallback on success, rejection, uncertainty or missing pairing verified.")
 asyncio.run(main())
