@@ -62,3 +62,6 @@ Die vorhandene PIN-Kopplung bleibt erhalten. Bei gepaartem Gerät werden Lautst�
 
 ### Beta.13
 Bei vorhandener PIN-Kopplung laufen Lautstärke +/−, Stumm und Programm +/− ausschließlich über HTTPS. Die CH-Tasten der Amazon-App 4.10.0 (Hermes-Funktion ButtonsScrollMain) verwenden RemoteTapCommand.Up/Down (dpad_up/dpad_down). Wie in der App sind diese Tasten kontextabhängig. Bei abgelehnter gepaarter Anfrage wird kein ADB-Ersatzbefehl ausgelöst; ungepaarte Geräte behalten die bisherige ADB-Bedienung. Numerische Senderwahl, Live-TV-Schaltfläche und Statusabfragen unverändert gegenüber Beta.12. EPG: ursprüngliche 60-Sekunden-Gültigkeit aus 1.2.0 wiederhergestellt, regionale Katalogzuordnung beibehalten. Die Geräteantwort und tatsächliche Senderwahl müssen im Betrieb bestätigt werden.
+
+### Beta.14
+Beta.13 hat einen zuvor funktionierenden Ersatzweg entfernt. HTTPS bleibt bevorzugt, bei eindeutig abgelehnter oder vor Versand gescheiterter Anfrage ist der ADB-Ersatzweg wieder aktiv. Konkrete HTTP-Statuscodes bzw. Verbindungsausnahmen werden ohne PIN oder Token protokolliert. Keine Wiederholung bei unklarer Zustellung. Keine Änderungen an EPG, Polling oder Kopplung.

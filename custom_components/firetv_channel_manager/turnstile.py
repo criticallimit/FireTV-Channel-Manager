@@ -3,12 +3,15 @@ import asyncio
 import hashlib
 import ipaddress
 import json
+import logging
 import re
 import ssl
 
 import aiohttp
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+
+_LOGGER = logging.getLogger(__name__)
 
 OPTION = "turnstile_pairing"
 API_KEY = "0987654321"
@@ -185,27 +188,20 @@ async def send_command(hass, entry, action):
     try:
         status, payload = await request(hass, host, fingerprint, "POST",
             "/v1/FireTV?action=" + action, token=token)
-    except NotSent:
+    except NotSent as exc:
+        _LOGGER.warning("HTTPS %s: %s; sicherer ADB-Ersatzweg", action, exc)
         return False
     if 200 <= status < 300:
+        _LOGGER.debug("HTTPS %s: HTTP %s, Versand bestätigt", action, status)
         return True
     if status in (401, 403, 404, 405, 501):
+        _LOGGER.warning("HTTPS %s: HTTP %s; sicherer ADB-Ersatzweg", action, status)
         return False
     if status == 400 and isinstance(payload, dict) and payload.get("description") in (
             "Bad arguments supplied", "Unsupported action", "UnsupportedAction"):
+        _LOGGER.warning("HTTPS %s: HTTP 400 (%s); sicherer ADB-Ersatzweg", action, payload["description"])
         return False
     raise HomeAssistantError(f"HTTPS-Steuerbefehl nicht bestätigt (HTTP {status}); keine doppelte Ausführung.")
-
-
-async def send_paired_key(hass, entry, action):
-    """Use HTTPS only for paired remote keys; ADB remains for unpaired devices."""
-    if action not in REMOTE_ACTIONS:
-        raise HomeAssistantError("Unbekannte HTTPS-Fernbedienungstaste.")
-    if configured_pairing(entry) is None:
-        return False
-    if not await send_command(hass, entry, action):
-        raise HomeAssistantError("HTTPS-Fernbedienungsbefehl abgelehnt oder nicht erreichbar. Kein ADB-Ersatzbefehl gesendet.")
-    return True
 
 
 async def wake_via_dial(hass, entry):

@@ -3,7 +3,7 @@ import asyncio
 import sys
 import types
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 pkg = types.ModuleType("fcm_rest_test")
 pkg.__path__ = [str(Path(__file__).resolve().parents[1] / "custom_components/firetv_channel_manager")]
@@ -48,7 +48,7 @@ async def main():
     assert not await rest.send_command(None, entry, "channel_up")
     calls.clear()
     for action in ("volume_up", "volume_down", "mute", "dpad_up", "dpad_down"):
-        assert await rest.send_paired_key(None, entry, action)
+        assert await rest.send_command(None, entry, action)
     assert calls == [("POST", "/v1/FireTV?action=" + action, {"token": "test-token"})
                      for action in ("volume_up", "volume_down", "mute", "dpad_up", "dpad_down")]
     calls.clear()
@@ -77,10 +77,11 @@ async def main():
     rest.request = rejected
     assert not await rest.send_command(None, entry, "mute")
     assert not await rest.send_number(None, entry, 123)
-    try: await rest.send_paired_key(None, entry, "dpad_up")
-    except RuntimeError: pass
-    else: raise AssertionError("paired rejection silently falls back")
-    assert not await rest.send_paired_key(None, types.SimpleNamespace(options={}), "dpad_up")
+    with patch.object(rest._LOGGER, "warning") as warn:
+        assert not await rest.send_command(None, entry, "dpad_up")
+        assert warn.call_args.args[1:] == ("dpad_up", 403)
+        assert "test-token" not in repr(warn.call_args)
+    assert not await rest.send_command(None, types.SimpleNamespace(options={}), "dpad_up")
     async def uncertain(*args, **kwargs):
         raise RuntimeError("timeout after send")
     rest.request = uncertain
@@ -104,10 +105,15 @@ async def main():
         "volume_up", "volume_down", "mute", "dpad_up", "dpad_down"]
     manager.command.assert_not_awaited()
     manager.power_state.assert_not_awaited()
-    # False now represents an unpaired device; a paired rejection raises.
+    # Definite rejection or no pairing permits the original ADB fallback.
     manager.remote_https.return_value = False
     await press_remote_key(manager, "mute")
     manager.command.assert_awaited_once_with("input keyevent 164 && echo SENT")
+    manager.command.reset_mock()
+    manager.transport = object()
+    from fcm_rest_test.controls import direct_remote_command
+    await press_remote_key(manager, "channel_up")
+    manager.command.assert_awaited_once_with(direct_remote_command("channel_up"))
     manager.command.reset_mock()
     manager.remote_https.side_effect = RuntimeError("uncertain")
     try: await press_remote_key(manager, "mute")
