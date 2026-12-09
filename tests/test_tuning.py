@@ -968,10 +968,13 @@ class CurrentProgrammeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await reader.read(report, now=first))["title"], "First Dates")
         self.assertEqual((await reader.read(report, now=first))["title"], "First Dates")
         self.assertEqual(services.async_call.await_count, 1)
+        self.assertEqual(reader.requests, 1)
         boundary = datetime.fromisoformat("2026-12-08T19:00:00+01:00")
         self.assertEqual((await reader.read(report, now=boundary))["title"], "Das perfekte Dinner")
         self.assertEqual(services.async_call.await_count, 2)
+        self.assertEqual(reader.requests, 2)
         self.assertIsNone(await reader.read({"status":"off"}, now=boundary))
+        self.assertEqual(reader.requests, 2)
         self.assertIsNone(await reader.read({**report, "name":"ZDF HD"}, now=boundary))
         services.has_service.return_value = False
         self.assertIsNone(await reader.read(report, now=boundary))

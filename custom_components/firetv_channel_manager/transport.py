@@ -6,6 +6,7 @@ import re
 import wakeonlan
 from pathlib import Path
 from homeassistant.exceptions import HomeAssistantError
+from .traffic import TrafficCounters
 
 _LOGGER = logging.getLogger(__name__)
 ADB_PORT = 5555
@@ -99,6 +100,7 @@ class DirectADB:
         self.device = None
         self.signer = None
         self.lock = asyncio.Lock()
+        self.traffic = TrafficCounters()
 
     async def _connect(self):
         if self.device is not None and self.device.available:
@@ -132,18 +134,27 @@ class DirectADB:
     async def command(self, command):
         """One execution only; never retry a potentially mutating shell command."""
         async with self.lock:
+            measurement = self.traffic.begin(command)
+            outcome = "failed"
+            response = None
             try:
                 async with asyncio.timeout(45):
                     await self._connect()
-                    return await self.device.shell(command, transport_timeout_s=5,
-                                                   read_timeout_s=35, timeout_s=40)
+                    self.traffic.shell_started(measurement, command)
+                    response = await self.device.shell(command, transport_timeout_s=5,
+                                                       read_timeout_s=35, timeout_s=40)
+                    outcome = "succeeded"
+                    return response
             except asyncio.CancelledError:
+                outcome = "cancelled"
                 await self._close()
                 raise
             except Exception as exc:
                 await self._close()
                 raise HomeAssistantError("ADB-Verbindung/Befehl fehlgeschlagen: " +
                                          type(exc).__name__) from exc
+            finally:
+                self.traffic.finish(measurement, outcome, response)
 
     async def discover(self):
         response = await self.command(

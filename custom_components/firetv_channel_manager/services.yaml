@@ -146,3 +146,12 @@ wake_packet:
       name: Fire-TV-IP (optional bei einem Gerät)
       selector:
         text:
+
+inspect_traffic:
+  name: TV-Verkehrsdiagnose anzeigen
+  description: Liest seit dem Laden der Integration gesammelte ADB- und EPG-Zähler aus dem Arbeitsspeicher. Sendet keine Befehle an den Fernseher. Antwortgrößen sind UTF-8-Nutzdaten, keine gemessenen TCP-Paketgrößen.
+  fields:
+    host:
+      name: Fire-TV-IP (optional bei einem Gerät)
+      selector:
+        text:

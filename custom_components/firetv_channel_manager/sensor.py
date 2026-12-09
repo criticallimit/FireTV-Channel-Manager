@@ -35,14 +35,22 @@ class PlaybackCoordinator(DataUpdateCoordinator):
         self.manager = manager
         self.reader = PlaybackReader(manager)
         self.programme_reader = CurrentProgrammeReader(hass)
+        self.snapshot_attempts = 0
+        self.snapshot_busy = 0
+        self.snapshot_failures = 0
+        self.manager.traffic_coordinator = self
 
     async def _async_update_data(self):
+        self.snapshot_attempts += 1
         try:
             report = await self.reader.read()
+            if report.get("status") == "busy":
+                self.snapshot_busy += 1
             self._publish_position(report)
             programme = await self.programme_reader.read(report)
             return {**report, "programme": programme}
         except (HomeAssistantError, OSError, ValueError) as exc:
+            self.snapshot_failures += 1
             self._publish_position({})
             self.programme_reader.clear()
             raise UpdateFailed(str(exc)) from exc

@@ -65,6 +65,7 @@ class CurrentProgrammeReader:
         self.key = None
         self.checked = None
         self.result = None
+        self.requests = 0
 
     def clear(self):
         self.key = self.checked = self.result = None
@@ -86,6 +87,7 @@ class CurrentProgrammeReader:
         self.key, self.checked, self.result = key, tick, None
         try:
             async with asyncio.timeout(8):
+                self.requests += 1
                 payload = await self.hass.services.async_call(
                     "tv_guide", "get_guide", {"at": now.isoformat()},
                     blocking=True, return_response=True)

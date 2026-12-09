@@ -1,4 +1,5 @@
 """Library and configuration-flow contracts, without a physical television."""
+import asyncio
 import inspect
 import sys
 import tempfile
@@ -149,6 +150,46 @@ class StandaloneTests(unittest.IsolatedAsyncioTestCase):
             result = await flow.async_step_user({"host": "192.168.1.20"})
             self.assertEqual(result["errors"]["base"], "cannot_connect")
             adb.return_value.close.assert_awaited_once()
+
+    async def test_traffic_counters_measure_existing_calls_only(self):
+        transport = DirectADB(types.SimpleNamespace(), "192.168.1.20")
+        device = types.SimpleNamespace(available=True, shell=AsyncMock(side_effect=[
+            "ZDF HD ä", OSError("private payload")]), close=AsyncMock())
+        transport.device = device
+        command = "echo FCM_POWER; logcat -d -t 3000 -v epoch"
+        self.assertEqual(await transport.command(command), "ZDF HD ä")
+        with self.assertRaises(RuntimeError):
+            await transport.command("private command")
+        self.assertEqual(device.shell.await_count, 2)
+        report = transport.traffic.snapshot()
+        regular = report["categories"]["playback_regular"]
+        self.assertEqual(regular["attempts"], 1)
+        self.assertEqual(regular["shell_calls"], 1)
+        self.assertEqual(regular["succeeded"], 1)
+        self.assertEqual(regular["response_utf8_bytes"], len("ZDF HD ä".encode("utf-8")))
+        self.assertEqual(report["categories"]["other"]["failed"], 1)
+        self.assertEqual(report["totals"]["attempts"], 2)
+        self.assertEqual(report["totals"]["in_progress"], 0)
+        self.assertNotIn("private", repr(report))
+        self.assertNotIn("ZDF", repr(report))
+        self.assertEqual(transport.traffic.snapshot()["totals"], report["totals"])
+        self.assertEqual(device.shell.await_count, 2)
+        await transport.close()
+
+    async def test_traffic_distinguishes_failed_connect_and_cancellation(self):
+        transport = DirectADB(types.SimpleNamespace(), "192.168.1.20")
+        transport._connect = AsyncMock(side_effect=OSError("offline"))
+        with self.assertRaises(RuntimeError):
+            await transport.command("dumpsys power")
+        transport._connect.side_effect = asyncio.CancelledError()
+        with self.assertRaises(asyncio.CancelledError):
+            await transport.command("dumpsys power")
+        totals = transport.traffic.snapshot()["totals"]
+        self.assertEqual(totals["attempts"], 2)
+        self.assertEqual(totals["shell_calls"], 0)
+        self.assertEqual(totals["failed"], 1)
+        self.assertEqual(totals["cancelled"], 1)
+        self.assertEqual(totals["in_progress"], 0)
 
     async def test_wake_packet_and_retry_without_ha_services(self):
         hass = types.SimpleNamespace(async_add_executor_job=AsyncMock())

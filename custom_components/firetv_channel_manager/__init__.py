@@ -38,6 +38,22 @@ def _register_tune_service(hass):
     async def handle_playback(call):
         return await inspect_playback(get_manager(call))
 
+    async def handle_inspect_traffic(call):
+        manager = get_manager(call)
+        if manager.transport is None:
+            raise HomeAssistantError("Verkehrsdiagnose erfordert direkte ADB-Verbindung.")
+        report = manager.transport.traffic.snapshot()
+        coordinator = getattr(manager, "traffic_coordinator", None)
+        if coordinator is not None:
+            report["coordinator"] = {
+                "snapshot_attempts": coordinator.snapshot_attempts,
+                "snapshot_busy": coordinator.snapshot_busy,
+                "snapshot_failures": coordinator.snapshot_failures,
+                "epg_service_requests": coordinator.programme_reader.requests,
+                "configured_poll_interval_seconds": 15,
+            }
+        return report
+
     async def handle_wake_packet(call):
         manager = get_manager(call)
         if manager.transport is None:
@@ -87,6 +103,11 @@ def _register_tune_service(hass):
         schema=vol.Schema({vol.Required("channel_id"): vol.All(str, vol.Length(min=1, max=512)),
                            vol.Optional("entity_id"): str, vol.Optional("host"): str}),
         supports_response=SupportsResponse.OPTIONAL,
+    )
+    hass.services.async_register(
+        DOMAIN, "inspect_traffic", handle_inspect_traffic,
+        schema=vol.Schema({vol.Optional("host"): str}),
+        supports_response=SupportsResponse.ONLY,
     )
     hass.services.async_register(
         DOMAIN, "wake_packet", handle_wake_packet,
@@ -139,6 +160,7 @@ async def async_unload_entry(hass, entry):
             hass.services.async_remove(DOMAIN, "inspect_channel_overview")
             hass.services.async_remove(DOMAIN, "inspect_playback")
             hass.services.async_remove(DOMAIN, "wake_packet")
+            hass.services.async_remove(DOMAIN, "inspect_traffic")
             for service in ("cancel_sync", "restore_original", "diagnose", "usb_list", "usb_delete", "usb_cleanup"):
                 hass.services.async_remove(DOMAIN, service)
         return True
