@@ -633,14 +633,15 @@ class ProgrammeNumberTests(unittest.IsolatedAsyncioTestCase):
 
 class DirectTransportTests(unittest.IsolatedAsyncioTestCase):
     def test_exact_interface_mac_and_magic_packet(self):
-        from fcm_test.transport import interface_mac, magic_packet, validated_host
+        from fcm_test.transport import interface_mac, validated_host
+        from wakeonlan import create_magic_packet
         data = ("2: eth0 inet 192.168.178.85/24 scope global eth0\n"
                 "3: wlan0 inet 192.168.178.86/24 scope global wlan0\n"
                 "2: eth0: <UP> mtu 1500 link/ether 02:11:22:33:44:55 brd ff:ff:ff:ff:ff:ff\n"
                 "3: wlan0: <UP> mtu 1500 link/ether 04:11:22:33:44:66 brd ff:ff:ff:ff:ff:ff")
         self.assertEqual(interface_mac("192.168.178.85", data), "02:11:22:33:44:55")
         self.assertIsNone(interface_mac("192.168.178.99", data))
-        self.assertEqual(magic_packet("02:11:22:33:44:55"),
+        self.assertEqual(create_magic_packet("02:11:22:33:44:55"),
                          b"\xff"*6 + bytes.fromhex("021122334455")*16)
         self.assertEqual(validated_host(" 192.168.178.85 "), "192.168.178.85")
         for value in ("127.0.0.1", "224.1.1.1", "0.0.0.0", "bad"):
