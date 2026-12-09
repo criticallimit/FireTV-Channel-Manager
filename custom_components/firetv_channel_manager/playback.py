@@ -343,6 +343,7 @@ class PlaybackReader:
         if self.manager.lock.locked():
             return {"name": None, "number": None, "status": "busy"}
         async with self.manager.lock:
+            self.manager.playback_reading = True
             try:
                 startup = self.initial_sample
                 sections = parse_probe(await self.manager.command(
@@ -382,3 +383,5 @@ class PlaybackReader:
                 # On reconnection, compare session and replay retained events.
                 self.recover_history = True
                 raise
+            finally:
+                self.manager.playback_reading = False

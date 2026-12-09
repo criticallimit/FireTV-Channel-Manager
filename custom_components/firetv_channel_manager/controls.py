@@ -1,5 +1,6 @@
 """Local remote keys; serialize with HD+ import and tuning."""
 from homeassistant.exceptions import HomeAssistantError
+from .operations import control_access
 
 # Standard Android TV key codes. Device support is hardware dependent.
 REMOTE_KEYS = {
@@ -14,9 +15,7 @@ REMOTE_KEYS = {
 async def press_remote_key(manager, kind):
     if kind not in REMOTE_KEYS:
         raise HomeAssistantError("Unbekannte Fernbedienungstaste.")
-    if manager.lock.locked():
-        raise HomeAssistantError("Senderverwaltung läuft bereits. TV-Steuerung vorübergehend gesperrt.")
-    async with manager.lock:
+    async with control_access(manager):
         https = getattr(manager, "remote_https", None)
         if kind in ("volume_up", "volume_down", "mute") and https is not None:
             if await https(kind):

@@ -1,6 +1,16 @@
 """Shared explicit maintenance actions; no extra device buttons."""
 import asyncio
+from contextlib import asynccontextmanager
 from homeassistant.exceptions import HomeAssistantError
+
+
+@asynccontextmanager
+async def control_access(manager):
+    """Wait for a routine read; never interrupt maintenance or run in parallel."""
+    if manager.lock.locked() and not getattr(manager, "playback_reading", False):
+        raise HomeAssistantError("TV-Vorgang läuft bereits. Steuerung vorübergehend gesperrt.")
+    async with manager.lock:
+        yield
 
 
 async def run_operation(manager, operation):

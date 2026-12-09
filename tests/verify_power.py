@@ -30,6 +30,8 @@ module("homeassistant.helpers.event", async_track_state_change_event=lambda *a: 
 module("homeassistant.core", callback=lambda f: f)
 from fcm_power_test.playback import PlaybackReader, observed_power, publish_power
 from fcm_power_test.switch import TelevisionSwitch
+from fcm_power_test.controls import press_remote_key
+from fcm_power_test.operations import control_access
 
 def sample(power):
     return ("FCM_POWER\n" + power + "\nFCM_ACTIVITY\nlauncher\n"
@@ -83,4 +85,49 @@ async def main():
     assert observed_power("") is None
     print("Confirmed power propagation, both setup orders, standby, non-live TV, busy and ambiguous samples; no additional ADB read.")
 
+async def verify_lock_contention():
+    # Actual PlaybackReader and remote-control code. ADB responses are fixtures.
+    entered, finish = asyncio.Event(), asyncio.Event()
+    calls = []
+    async def command(cmd):
+        calls.append(cmd)
+        if cmd.startswith("echo FCM_POWER"):
+            entered.set()
+            await finish.wait()
+            return sample("mWakefulness=Awake")
+        assert cmd == "input keyevent 166 && echo SENT"
+        return "SENT"
+    manager = types.SimpleNamespace(transport=object(), lock=asyncio.Lock(),
+        command=command, power_state=AsyncMock(return_value="on"),
+        store=types.SimpleNamespace(async_load=AsyncMock(return_value={})))
+    reader = PlaybackReader(manager)
+    read_task = asyncio.create_task(reader.read())
+    await entered.wait()
+    assert manager.playback_reading and manager.lock.locked()
+    remote = asyncio.create_task(press_remote_key(manager, "channel_up"))
+    await asyncio.sleep(0)
+    assert not remote.done() and len(calls) == 1
+    finish.set()
+    await read_task
+    await remote
+    assert len(calls) == 2 and not manager.lock.locked() and not manager.playback_reading
+    # A real maintenance lock is still protected.
+    async with manager.lock:
+        try: await press_remote_key(manager, "channel_up")
+        except RuntimeError: pass
+        else: raise AssertionError("maintenance lock ignored")
+    # Failure and cancellation must clear the read-owner flag.
+    entered.clear()
+    finish.clear()
+    read_task = asyncio.create_task(reader.read())
+    await entered.wait()
+    read_task.cancel()
+    try: await read_task
+    except asyncio.CancelledError: pass
+    assert not manager.lock.locked() and not manager.playback_reading
+    async with control_access(manager):
+        assert manager.lock.locked()
+    print("Remote key waits for actual reader, executes once; maintenance remains protected; cancelled read releases lock.")
+
 asyncio.run(main())
+asyncio.run(verify_lock_contention())

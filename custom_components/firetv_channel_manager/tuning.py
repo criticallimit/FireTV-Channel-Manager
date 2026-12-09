@@ -9,6 +9,7 @@ from time import monotonic
 from homeassistant.exceptions import HomeAssistantError
 from .guide_sync import select_stations
 from .inventory import parse_broadcast_export
+from .operations import control_access
 
 
 def resolve_guide_id(payload, channel_id):
@@ -138,9 +139,7 @@ async def guide_channel_for_tuning(manager, data, channel_id):
 
 
 async def tune_channel(manager, channel_id):
-    if manager.lock.locked():
-        raise HomeAssistantError("Senderverwaltung läuft bereits.")
-    async with manager.lock:
+    async with control_access(manager):
         manager.cancel = False
         data = await manager.store.async_load() or {}
         guide_channel = await guide_channel_for_tuning(manager, data, channel_id)
@@ -151,9 +150,7 @@ async def tune_channel(manager, channel_id):
 async def tune_number(manager, number):
     """Direct programme number, validated against the last verified export."""
     numeric_command(number)
-    if manager.lock.locked():
-        raise HomeAssistantError("Senderverwaltung läuft bereits.")
-    async with manager.lock:
+    async with control_access(manager):
         manager.cancel = False
         rows = verified_rows(await manager.store.async_load() or {})
         matches = [row for row in rows if int(row[1]) == number]

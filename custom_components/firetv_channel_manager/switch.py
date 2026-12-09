@@ -4,6 +4,7 @@ from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.core import callback
 from .playback import publish_power
+from .operations import control_access
 
 DOMAIN = "firetv_channel_manager"
 
@@ -76,9 +77,7 @@ class TelevisionSwitch(SwitchEntity):
         self._apply_source(event.data.get("new_state"))
 
     async def _change(self, expected):
-        if self.manager.lock.locked():
-            raise HomeAssistantError("Senderverwaltung läuft bereits. TV-Steuerung vorübergehend gesperrt.")
-        async with self.manager.lock:
+        async with control_access(self.manager):
             self.manager.cancel = False
             try:
                 set_power = getattr(self.manager, "set_remote_power", self.manager.set_power)
