@@ -84,6 +84,15 @@ STARTUP_COMMAND = _probe_command("-d -v epoch")
 CURRENT_COMMAND = _probe_command("-d -v epoch" + _LOG_TAGS)
 
 
+# Compact standby-only probe: same framing, same power/clock evidence. An
+# awake, inconsistent or incomplete result must be followed by the full probe.
+STANDBY_COMMAND = (
+    "echo FCM_POWER; dumpsys power | grep -E 'mWakefulness=' | head -n 4; "
+    "echo FCM_ACTIVITY; echo FCM_TUNER; echo FCM_MEDIA; date +%s; "
+    "echo FCM_TUNE_EVENTS; echo FCM_END"
+)
+
+
 def incremental_command(device_clock):
     if type(device_clock) is not int or device_clock < 1000000000:
         return CURRENT_COMMAND
@@ -378,7 +387,7 @@ class PlaybackReader:
         self.last_device_clock = None
         self.last_confirmed_off_clock = None
 
-    async def read(self):
+    async def read(self, *, standby_only=False):
         from .tuning import verified_rows
         if self.manager.lock.locked():
             return {"name": None, "number": None, "status": "busy"}
@@ -389,7 +398,20 @@ class PlaybackReader:
                 previous_clock = self.last_device_clock
                 command = (CURRENT_COMMAND if startup or self.recover_history
                            else incremental_command(previous_clock))
-                sections = parse_probe(await self.manager.command(command))
+                sections = None
+                if (standby_only and not startup and not self.recover_history
+                        and self.last_confirmed_off_clock is not None):
+                    # Only accept a complete, positively off result with a
+                    # valid, non-reversed device clock. A short query cannot
+                    # prove the currently selected channel after wake.
+                    short = parse_probe(await self.manager.command(STANDBY_COMMAND))
+                    short_clock = sample_clock(short)
+                    if (observed_power(short["power"]) == "off"
+                            and short_clock is not None
+                            and (previous_clock is None or short_clock >= previous_clock)):
+                        sections = short
+                if sections is None:
+                    sections = parse_probe(await self.manager.command(command))
                 clock = sample_clock(sections)
                 # Reconcile a backwards clock or a rejected time filter without
                 # using an empty/failed result as evidence of no tuner change.

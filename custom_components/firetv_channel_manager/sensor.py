@@ -172,7 +172,11 @@ class PlaybackCoordinator(DataUpdateCoordinator):
     async def _async_update_data(self):
         self.snapshot_attempts += 1
         try:
-            report = await self.reader.read()
+            standby_only = (
+                getattr(self.manager, "playback_report", {}).get("status") == "off"
+                and getattr(self.manager, "observed_power", None) == "off"
+                and asyncio.current_task() is not self.event_confirmation_task)
+            report = await self.reader.read(standby_only=standby_only)
             if report.get("status") == "busy":
                 self.snapshot_busy += 1
             if report.get("status") != "busy":

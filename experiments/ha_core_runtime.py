@@ -449,6 +449,27 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
                 await task
                 self.assertEqual(observed,[False,True])
 
+    async def test_compact_standby_preserves_sixty_second_safety_and_full_wake(self):
+        from fcm_ha_core.playback import STANDBY_COMMAND, incremental_command
+        with patch("fcm_ha_core.event_policy.STANDBY_FALLBACK",1):
+            async with session(standby=True) as (hass,entry,tv,transport,c,changes,calls):
+                before = transport.traffic.snapshot()
+                await eventually(lambda: tv.snapshots >= 2)
+                await eventually(lambda: c.snapshot_off >= 2)
+                after = transport.traffic.snapshot()
+                self.assertEqual(after["categories"]["power_status"]["shell_calls"] -
+                                 before["categories"]["power_status"]["shell_calls"],1)
+                self.assertEqual(after["totals"]["command_utf8_bytes"] -
+                                 before["totals"]["command_utf8_bytes"],len(STANDBY_COMMAND.encode()))
+                self.assertLess(len(STANDBY_COMMAND.encode()),len(incremental_command(EPOCH).encode())/3)
+                tv.power = "Awake"
+                tv.t = 20
+                tv.history.append(native(20,"VOX HD"))
+                await eventually(lambda: c.data.get("number") == 8)
+                await eventually(lambda: c.event_policy.ready)
+                self.assertEqual(c.update_interval.total_seconds(),15)
+                self.assertEqual(tv.keys,0)
+
     async def test_real_epg_boundary_does_not_query_tv(self):
         boundary = datetime.now(timezone.utc) + timedelta(seconds=3)
         async with session(epg_boundary=boundary) as (hass, entry, tv, transport, c, changes, calls):

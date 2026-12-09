@@ -8,6 +8,8 @@ COUNTERS = ("attempts", "shell_calls", "succeeded", "failed", "cancelled",
 
 
 def category(command):
+    if command.startswith("echo FCM_POWER;") and "logcat" not in command:
+        return "power_status"
     if command.startswith("echo FCM_POWER;"):
         return ("playback_regular" if ("logcat -d -t 3000 -v epoch" in command
                 or ("logcat -d -t '" in command and "tvsdk_HbbTvTisSession:I" in command))

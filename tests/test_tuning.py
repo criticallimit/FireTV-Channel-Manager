@@ -1161,6 +1161,31 @@ class IncrementalTunerReaderTests(PlaybackReaderRecoveryTests):
         self.assertEqual(reader.last_device_clock, 1796749100)
 
 
+class CompactStandbyTests(PlaybackReaderRecoveryTests):
+    async def test_short_off_and_full_wake_preserve_mapping_and_clock(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from fcm_test.playback import PlaybackReader, CURRENT_COMMAND, STANDBY_COMMAND, incremental_command
+        from fcm_test.traffic import category
+        first = self.raw(self.sections("",clock="1796749200",power="Asleep"))
+        quiet = self.raw(self.sections("",clock="1796749260",power="Asleep"))
+        awake = self.raw(self.sections("",clock="1796749320"))
+        full = self.raw(self.sections(NativeTunerEventTests().native("1796749319.500","VOX HD",91),clock="1796749320"))
+        manager = types.SimpleNamespace(lock=asyncio.Lock(),command=AsyncMock(side_effect=[first,quiet,awake,full]),
+            store=types.SimpleNamespace(async_load=AsyncMock(return_value={}),async_save=AsyncMock()))
+        reader = PlaybackReader(manager)
+        self.assertEqual((await reader.read(standby_only=True))["status"],"off")
+        self.assertEqual((await reader.read(standby_only=True))["status"],"off")
+        self.assertEqual(reader.last_confirmed_off_clock,1796749260)
+        self.assertEqual((await reader.read(standby_only=True))["name"],"VOX HD")
+        self.assertEqual([x.args[0] for x in manager.command.await_args_list],
+                         [CURRENT_COMMAND,STANDBY_COMMAND,STANDBY_COMMAND,incremental_command(1796749260)])
+        self.assertEqual(category(STANDBY_COMMAND),"power_status")
+        old = len(incremental_command(1796749260).encode())
+        new = len(STANDBY_COMMAND.encode())
+        self.assertLess(new,old/3)
+        print(f"Quiet standby command bytes: {old} -> {new}; not TCP wire bytes")
+
 class StateConditionalProbeTests(unittest.TestCase):
     def test_actual_shell_skips_expensive_commands_in_standby_and_launcher(self):
         import os
