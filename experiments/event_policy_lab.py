@@ -54,7 +54,7 @@ class Simulation:
         self.last_report = {}
         self.wake_since = None
 
-    def sample(self, t, event="", power="Awake", live=True):
+    def sample(self, t, event="", power="Awake", live=True, *, event_confirmation=False):
         self.reads += 1
         self.policy.take_request()
         self.last_report = self.tracker.update(sections(t, event, power, live),
@@ -63,7 +63,8 @@ class Simulation:
             self.wake_since = EPOCH+t
         elif self.last_report["status"] in ("live_tv", "not_live_tv"):
             self.wake_since = None
-        self.policy.snapshot(self.last_report, self.tracker.last_event, EPOCH+t)
+        self.policy.snapshot(self.last_report, self.tracker.last_event, EPOCH+t,
+                             event_confirmation=event_confirmation)
         return self.last_report
 
     def train(self):
@@ -156,6 +157,66 @@ class Tests(unittest.TestCase):
         self.assertEqual(s.policy.interval,120)
         self.assertLessEqual(count,40)
         print(f"Virtual live-TV hour: {count} snapshots (10 event-triggered), baseline 240; no physical-TV claim")
+
+
+
+class StandbyTests(unittest.TestCase):
+    def train(self, s):
+        p = s.policy
+        p.stream_ready(EPOCH)
+        s.sample(0,native(-1))
+        for t in (1,3):
+            p.event(lifecycle(t,"power_screen_state","[0,1,0,0]"))
+            s.sample(t,power="Asleep",event_confirmation=True)
+            self.assertEqual(p.interval,60)
+            p.event(lifecycle(t+1,"power_screen_broadcast_done","[1,10,1]"))
+            s.sample(t+1,native(t+1),event_confirmation=True)
+        self.assertEqual(p.standby.cycles,2)
+        p.event(lifecycle(5,"power_screen_state","[0,1,0,0]"))
+        s.sample(5,power="Asleep",event_confirmation=True)
+        self.assertEqual(p.interval,120)
+
+    def test_virtual_standby_hour_reduces_checks_and_detects_wake(self):
+        s = Simulation()
+        self.train(s)
+        initial = s.reads
+        for t in range(125,3606,120):
+            s.sample(t,power="Asleep")
+        self.assertEqual(s.reads-initial,30)
+        s.policy.event(lifecycle(3607,"power_screen_state","[1,1,0,0]"))
+        self.assertEqual(s.sample(3607,native(3607),event_confirmation=True)["status"],"live_tv")
+        print("Virtual quiet standby hour: 30 vs 60 scheduled snapshots; conditional, not physical measurement")
+
+    def test_unmatched_wake_and_disconnect_revoke_standby_proof(self):
+        for loss in (False,True):
+            s = Simulation()
+            self.train(s)
+            if loss:
+                s.policy.stream_lost()
+                self.assertEqual(s.policy.interval,60)
+            else:
+                s.sample(20,native(20))  # wake detected by fallback, no event
+                self.assertEqual(s.policy.standby.cycles,0)
+                s.sample(21,power="Asleep")
+                self.assertEqual(s.policy.interval,60)
+
+    def test_explicit_control_wrong_direction_and_stale_hints_do_not_qualify(self):
+        for bad in ("explicit","wrong","stale","poll"):
+            s = Simulation()
+            p = s.policy
+            p.stream_ready(EPOCH)
+            s.sample(0,native(-1))
+            for t in (1,10,20):
+                p.event(lifecycle(t,"power_screen_state","[0,1,0,0]"))
+                s.sample(t,power="Asleep",event_confirmation=True)
+                if bad == "explicit":
+                    p.standby.explicit_control()
+                p.event(lifecycle(t+1,"power_screen_state","[0,1,0,0]" if bad=="wrong" else "[1,1,0,0]"))
+                at = t+8 if bad=="stale" else t+1
+                s.sample(at,native(at),event_confirmation=bad!="poll")
+                self.assertEqual(p.standby.cycles,0)
+            s.sample(40,power="Asleep")
+            self.assertEqual(p.interval,60)
 
 
 if __name__ == "__main__":

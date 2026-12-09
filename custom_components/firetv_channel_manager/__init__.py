@@ -63,6 +63,8 @@ def _register_tune_service(hass):
                 "event_stream_ready": coordinator.event_policy.ready,
                 "event_confirmed_tuner": len(coordinator.event_policy.confirmed),
                 "event_confirmed_lifecycle": sorted(coordinator.event_policy.transitions),
+                "standby_confirmed_power_cycles": coordinator.event_policy.standby.cycles,
+                "standby_event_qualified": coordinator.event_policy.standby.qualified,
                 "event_misses": coordinator.event_policy.misses,
                 "event_stream_failures": manager.transport.event_failures,
                 "event_stream_response_bytes": (manager.transport.event_bytes +

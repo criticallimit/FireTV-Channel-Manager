@@ -345,6 +345,39 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(c.update_interval.total_seconds(),15)
                 self.assertGreaterEqual(tv.snapshots,2)
 
+    async def test_adaptive_standby_real_coordinator_and_stream_loss(self):
+        async with session() as (hass, entry, tv, transport, c, changes, calls):
+            await eventually(lambda: c.event_policy.ready and c.event_refresh.task is not None
+                             and c.event_refresh.task.done())
+            async def sleep_at(t):
+                tv.t = t
+                tv.power = "Asleep"
+                await tv.event((lifecycle(t,"power_screen_state","[0,1,0,0]")+"\n").encode())
+                await eventually(lambda: c.data.get("status") == "off")
+            async def wake_at(t):
+                tv.t = t
+                tv.power = "Awake"
+                tv.history.append(native(t,"VOX HD"))
+                await tv.event((lifecycle(t,"power_screen_broadcast_done","[1,10,1]")+"\n"+tv.history[-1]+"\n").encode())
+                await eventually(lambda: c.data.get("number") == 8)
+            for t in (1,3):
+                await sleep_at(t)
+                self.assertEqual(c.update_interval.total_seconds(),60)
+                await wake_at(t+1)
+            self.assertEqual(c.event_policy.standby.cycles,2)
+            await sleep_at(5)
+            self.assertEqual(c.update_interval.total_seconds(),120)
+            self.assertTrue(c.event_policy.standby.qualified)
+            # Known loss while slow standby must not leave the old timer.
+            previous = tv.snapshots
+            tv.writer.close()
+            await tv.writer.wait_closed()
+            await eventually(lambda: not c.event_policy.ready and tv.snapshots > previous)
+            self.assertEqual(c.update_interval.total_seconds(),60)
+            self.assertEqual(c.event_policy.standby.cycles,0)
+            self.assertEqual(c.data["status"],"off")
+            self.assertEqual(tv.keys,0)
+
     async def test_real_epg_boundary_does_not_query_tv(self):
         boundary = datetime.now(timezone.utc) + timedelta(seconds=3)
         async with session(epg_boundary=boundary) as (hass, entry, tv, transport, c, changes, calls):

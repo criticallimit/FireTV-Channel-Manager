@@ -59,8 +59,9 @@ class PlaybackCoordinator(DataUpdateCoordinator):
         self.event_policy = EventPolicy()
         self.event_closed = False
         self.event_attach_task = None
+        self.event_confirmation = False
         self.event_refresh = EventRefresh(
-            policy=self.event_policy, refresh=self.async_refresh,
+            policy=self.event_policy, refresh=self._refresh_from_event,
             idle=self._wait_for_manager, spawn=lambda coro: entry.async_create_background_task(
                 hass, coro, name=f"{self.name}_event_refresh"),
         )
@@ -77,6 +78,13 @@ class PlaybackCoordinator(DataUpdateCoordinator):
         )
         self.manager.channel_followup = self.control_followup.request
         entry.async_on_unload(self.control_followup.close)
+
+    async def _refresh_from_event(self):
+        self.event_confirmation = True
+        try:
+            await self.async_refresh()
+        finally:
+            self.event_confirmation = False
 
     async def _wait_for_manager(self):
         async with self.manager.lock:
@@ -112,10 +120,14 @@ class PlaybackCoordinator(DataUpdateCoordinator):
     def _event_lost(self):
         if self.event_closed:
             return
+        was_slow_standby = (self.event_policy.mode == "off" and
+                            self.update_interval > STANDBY_INTERVAL)
         self.event_policy.stream_lost()
         self.update_interval = playback_interval(getattr(self.manager, "playback_report", {}))
-        # Never reconnect solely to revive a stream during standby.
-        if (self.event_policy.mode == "off" or
+        # If a longer timer had been armed, reconcile immediately so that
+        # the lost stream cannot leave the old slow schedule in place.
+        # Ordinary standby loss still uses the existing 60-second fallback.
+        if not was_slow_standby and (self.event_policy.mode == "off" or
                 getattr(self.manager, "observed_power", None) == "off"):
             self.event_policy.take_request()
         else:
@@ -148,6 +160,7 @@ class PlaybackCoordinator(DataUpdateCoordinator):
         return async_track_point_in_utc_time(self.hass, at_deadline, when)
 
     def request_power_refresh(self):
+        self.event_policy.standby.explicit_control()
         # Called only after an explicit confirmed power operation released its
         # manager lock. HA owns the task lifetime, and async_refresh serializes
         # coordinator refreshes and replaces the previous scheduled interval.
@@ -163,7 +176,8 @@ class PlaybackCoordinator(DataUpdateCoordinator):
             if report.get("status") != "busy":
                 clock = self.reader.last_device_clock
                 if clock is not None:
-                    self.event_policy.snapshot(report, self.reader.tracker.last_event, clock)
+                    self.event_policy.snapshot(report, self.reader.tracker.last_event, clock,
+                                               event_confirmation=self.event_confirmation)
                 else:
                     self.event_policy.invalidate()
                 self.update_interval = timedelta(seconds=self.event_policy.interval) if clock is not None else playback_interval(report)
