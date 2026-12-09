@@ -1446,3 +1446,74 @@ class ProgrammeScheduleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reader.requests, 2)
         schedule.close()
         self.assertEqual(timers, {})
+
+
+class ControlFollowupTests(unittest.IsolatedAsyncioTestCase):
+    async def test_confirmation_stops_after_first_changed_read(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from fcm_test.followup import ControlFollowup
+        report = {"status":"live_tv","name":"ZDF HD","number":2}
+        async def refresh():
+            report.update(name="VOX HD", number=8)
+        f = ControlFollowup(refresh=AsyncMock(side_effect=refresh),
+            observed=lambda: report, spawn=asyncio.create_task, sleep=AsyncMock())
+        f.request(kind="number",number=8,name="VOX HD")
+        await f.task
+        self.assertEqual((f.requests,f.reads,f.confirmed,f.expired),(1,1,1,0))
+        f.close()
+
+    async def test_no_confirmation_is_bounded_and_never_resends(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from fcm_test.followup import ControlFollowup
+        report = {"status":"live_tv","name":"ZDF HD","number":2}
+        refresh = AsyncMock()
+        f = ControlFollowup(refresh=refresh, observed=lambda: report,
+                            spawn=asyncio.create_task, sleep=AsyncMock())
+        f.request(kind="channel_up")
+        await f.task
+        self.assertEqual((f.reads,f.confirmed,f.expired),(4,0,1))
+        self.assertEqual(refresh.await_count,4)
+        f.close()
+
+    async def test_new_request_does_not_cancel_inflight_read(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from fcm_test.followup import ControlFollowup
+        report = {"status":"live_tv","name":"ZDF HD","number":2}
+        entered, finish = asyncio.Event(), asyncio.Event()
+        async def refresh():
+            if not entered.is_set():
+                entered.set()
+                await finish.wait()
+                report.update(name="RTL HD",number=3)
+            else:
+                report.update(name="VOX HD",number=8)
+        f = ControlFollowup(refresh=refresh,observed=lambda:report,
+                            spawn=asyncio.create_task,sleep=AsyncMock())
+        f.request(kind="number",number=3,name="RTL HD")
+        await entered.wait()
+        worker=f.task
+        f.request(kind="number",number=8,name="VOX HD")
+        self.assertIs(f.task,worker)
+        self.assertFalse(worker.cancelled())
+        finish.set()
+        await worker
+        self.assertEqual((f.requests,f.reads,f.confirmed,f.expired),(2,2,1,0))
+        f.close()
+
+    async def test_audio_does_not_request_followup_and_channel_releases_lock(self):
+        import asyncio
+        from unittest.mock import AsyncMock, Mock
+        from fcm_test.controls import press_remote_key
+        manager=types.SimpleNamespace(lock=asyncio.Lock(),remote_https=AsyncMock(return_value=True),
+            power_state=AsyncMock(return_value="on"),command=AsyncMock(return_value="SENT"))
+        def request(**kwargs):
+            self.assertFalse(manager.lock.locked())
+        manager.channel_followup=Mock(side_effect=request)
+        await press_remote_key(manager,"volume_up")
+        manager.channel_followup.assert_not_called()
+        manager.command.assert_not_awaited()
+        await press_remote_key(manager,"channel_up")
+        manager.channel_followup.assert_called_once_with(kind="channel_up")

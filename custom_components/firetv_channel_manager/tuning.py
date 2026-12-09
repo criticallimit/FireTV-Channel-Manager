@@ -145,7 +145,11 @@ async def tune_channel(manager, channel_id):
         data = await manager.store.async_load() or {}
         guide_channel = await guide_channel_for_tuning(manager, data, channel_id)
         number, name = resolve_channel(data, guide_channel)
-        return await tune_verified(manager, number, name, channel_id)
+        result = await tune_verified(manager, number, name, channel_id)
+    followup = getattr(manager, "channel_followup", None)
+    if followup is not None:
+        followup(kind="number", number=number, name=name)
+    return result
 
 
 async def tune_number(manager, number):
@@ -157,7 +161,12 @@ async def tune_number(manager, number):
         matches = [row for row in rows if int(row[1]) == number]
         if len(matches) != 1:
             raise HomeAssistantError("Programmplatz nicht in der verifizierten Senderliste.")
-        return await tune_verified(manager, number, matches[0][4], None)
+        name = matches[0][4]
+        result = await tune_verified(manager, number, name, None)
+    followup = getattr(manager, "channel_followup", None)
+    if followup is not None:
+        followup(kind="number", number=number, name=name)
+    return result
 
 
 def fast_tune_command(number):

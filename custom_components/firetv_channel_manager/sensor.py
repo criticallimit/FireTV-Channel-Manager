@@ -11,6 +11,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity, DataUpda
 
 from .playback import PlaybackReader
 from .programme import CurrentProgrammeReader, ProgrammeSchedule
+from .followup import ControlFollowup
 
 DOMAIN = "firetv_channel_manager"
 SCAN_INTERVAL = timedelta(seconds=15)
@@ -56,6 +57,14 @@ class PlaybackCoordinator(DataUpdateCoordinator):
         self.snapshot_non_live = 0
         self.manager.traffic_coordinator = self
         self.manager.power_refresh = self.request_power_refresh
+        self.control_followup = ControlFollowup(
+            refresh=self.async_refresh,
+            observed=lambda: self.manager.playback_report,
+            spawn=lambda coro: entry.async_create_background_task(
+                hass, coro, name=f"{self.name}_control_followup"),
+        )
+        self.manager.channel_followup = self.control_followup.request
+        entry.async_on_unload(self.control_followup.close)
 
     def _schedule_programme(self, when, fire):
         @callback

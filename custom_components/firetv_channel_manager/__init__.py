@@ -62,6 +62,10 @@ def _register_tune_service(hass):
                 "epg_next_update_utc": (coordinator.programme_schedule.next_at.isoformat()
                                         if coordinator.programme_schedule.next_at else None),
                 "configured_poll_interval_seconds": coordinator.update_interval.total_seconds(),
+                "control_followup_requests": coordinator.control_followup.requests,
+                "control_followup_reads": coordinator.control_followup.reads,
+                "control_followup_confirmed": coordinator.control_followup.confirmed,
+                "control_followup_expired": coordinator.control_followup.expired,
                 "snapshot_off": coordinator.snapshot_off,
                 "snapshot_non_live": coordinator.snapshot_non_live,
                 "active_poll_interval_seconds": 15,

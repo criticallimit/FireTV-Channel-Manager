@@ -68,3 +68,5 @@ This document records a development plan, not completed optimization. No runtime
 
 - Beta 38 device traffic sample: 391.7 seconds, 10 successful ADB samples, 6 confirmed standby, 60s current interval, 1 EPG request. Wake via remote and HA still require device verification.
 - Beta 39: independent HA-local EPG one-shot scheduling at programme end, on station changes and 60-second missing-data retries. No EPG calls in standby; no ADB invocation from timer. Cancellation, key/generation checks and wall-clock validation protect channel transitions and unload. Current channel and slot publication no longer await EPG. Device test required.
+
+- Beta 40: bounded read-only confirmation after successful explicit numeric/logo/channel/live-TV commands. Stop after observed target, newer command or four attempts / 8-second start deadline. No repeated key dispatch; one worker, no cancelling in-flight ADB read on rapid commands; audio remains HTTPS-only. Regular intervals unchanged. Physical remote and standby wake require separate evidence. Beta 39 release CI successful; EPG device verification still outstanding.

@@ -26,3 +26,7 @@ async def press_remote_key(manager, kind):
         result = await manager.command(f"input keyevent {REMOTE_KEYS[kind][0]} && echo SENT")
         if "SENT" not in result.splitlines():
             raise HomeAssistantError("Fernbedienungsbefehl konnte nicht gesendet werden.")
+    # Request a bounded read-only follow-up after releasing the command lock.
+    followup = getattr(manager, "channel_followup", None)
+    if followup is not None:
+        followup(kind=kind)
