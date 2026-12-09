@@ -98,7 +98,7 @@ async def verify_lock_contention():
         raise AssertionError("Unexpected ADB command")
     async def remote_https(action):
         calls.append(action)
-        assert action == "dpad_up"
+        assert action == "volume_up"
         return True
     manager = types.SimpleNamespace(transport=object(), lock=asyncio.Lock(),
         command=command, remote_https=remote_https, power_state=AsyncMock(return_value="on"),
@@ -107,7 +107,7 @@ async def verify_lock_contention():
     read_task = asyncio.create_task(reader.read())
     await entered.wait()
     assert manager.playback_reading and manager.lock.locked()
-    remote = asyncio.create_task(press_remote_key(manager, "channel_up"))
+    remote = asyncio.create_task(press_remote_key(manager, "volume_up"))
     await asyncio.sleep(0)
     assert not remote.done() and len(calls) == 1
     finish.set()
@@ -117,7 +117,7 @@ async def verify_lock_contention():
     manager.power_state.assert_not_awaited()
     # A real maintenance lock is still protected.
     async with manager.lock:
-        try: await press_remote_key(manager, "channel_up")
+        try: await press_remote_key(manager, "volume_up")
         except RuntimeError: pass
         else: raise AssertionError("maintenance lock ignored")
     # Failure and cancellation must clear the read-owner flag.

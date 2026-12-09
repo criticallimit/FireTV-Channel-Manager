@@ -12,15 +12,14 @@ REMOTE_KEYS = {
     "live_tv": (170, "Live-TV", "mdi:television-classic"),
 }
 
-# The official Amazon app's CH double-button sends the same Up/Down
-# RemoteTapCommand values as its directional remote.
-HTTPS_KEYS = {"volume_up": "volume_up", "volume_down": "volume_down", "mute": "mute",
-              "channel_up": "dpad_up", "channel_down": "dpad_down"}
+# The Xiaomi opens a navigation overlay on D-pad Up/Down. Use a
+# verified adjacent programme number instead of those navigation keys.
+HTTPS_KEYS = {"volume_up": "volume_up", "volume_down": "volume_down", "mute": "mute"}
 
 
 def direct_remote_command(kind):
     """Match the existing power_state guard, then dispatch a single key."""
-    if kind not in ("channel_up", "channel_down", "live_tv"):
+    if kind != "live_tv":
         raise HomeAssistantError("Unbekannte direkte TV-Taste.")
     code = REMOTE_KEYS[kind][0]
     return (
@@ -34,6 +33,10 @@ async def press_remote_key(manager, kind):
     if kind not in REMOTE_KEYS:
         raise HomeAssistantError("Unbekannte Fernbedienungstaste.")
     async with control_access(manager):
+        if kind in ("channel_up", "channel_down"):
+            from .tuning import step_programme
+            await step_programme(manager, 1 if kind == "channel_up" else -1)
+            return
         https = getattr(manager, "remote_https", None)
         if kind in HTTPS_KEYS:
             if https is None or not await https(HTTPS_KEYS[kind]):

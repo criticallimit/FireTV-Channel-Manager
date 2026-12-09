@@ -81,12 +81,12 @@ async def main():
     from fcm_rest_test.tuning import tune_verified
     mgr=types.SimpleNamespace(lock=asyncio.Lock(), cancel=False, remote_https=AsyncMock(return_value=True),
         remote_number_https=AsyncMock(return_value=True), command=AsyncMock(), power_state=AsyncMock())
-    for key in ("volume_up","volume_down","mute","channel_up","channel_down"):
+    for key in ("volume_up","volume_down","mute"):
         await press_remote_key(mgr,key)
     await tune_verified(mgr,123,"Test",None)
     mgr.remote_https.return_value=False
     mgr.remote_number_https.return_value=False
-    for key in ("volume_up","volume_down","mute","channel_up","channel_down"):
+    for key in ("volume_up","volume_down","mute"):
         await must_fail(press_remote_key(mgr,key),"Kein ADB")
     await must_fail(tune_verified(mgr,123,"Test",None),"Kein ADB")
     mgr.command.assert_not_awaited()

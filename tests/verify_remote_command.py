@@ -31,7 +31,7 @@ with tempfile.TemporaryDirectory() as tmp:
             env={**env, "POWER_SAMPLE": power, "KEY_RESULT": str(result)},
             capture_output=True, text=True, timeout=5)
         return proc.stdout.splitlines(), log.read_text().splitlines() if log.exists() else []
-    for kind, code in (("channel_up",166),("channel_down",167),("live_tv",170)):
+    for kind, code in (("live_tv",170),):
         for power in ("  mWakefulness=Awake", "mWakefulness=Dreaming"):
             assert execute(kind,power) == (["SENT"], [f"keyevent {code}"])
         for power in ("", "mWakefulness=Asleep", "mWakefulness=Dozing", "mWakefulness=AwakeFake", "mWakefulness=Asleep\nmWakefulness=Awake"):
@@ -42,13 +42,13 @@ async def check_dispatch():
     mgr = types.SimpleNamespace(transport=object(), lock=asyncio.Lock(),
         power_state=AsyncMock(), command=AsyncMock(return_value="SENT"),
         remote_https=AsyncMock(return_value=True))
-    await press_remote_key(mgr,"channel_up")
-    mgr.remote_https.assert_awaited_once_with("dpad_up")
+    await press_remote_key(mgr,"volume_up")
+    mgr.remote_https.assert_awaited_once_with("volume_up")
     mgr.command.assert_not_awaited()
     mgr.power_state.assert_not_awaited()
     mgr.remote_https.return_value=False
     try:
-        await press_remote_key(mgr,"channel_down")
+        await press_remote_key(mgr,"volume_down")
     except RuntimeError:
         pass
     else:
