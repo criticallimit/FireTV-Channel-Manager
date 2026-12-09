@@ -67,4 +67,8 @@ Promoted from the fully CI-tested 1.2.1-beta.43. The exact release ZIP is tested
 
 ## Maintenance diagnostics
 
-The passive `firetv_channel_manager.inspect_traffic` action reads counters without sending TV commands. `inspect_playback`, `inspect_channel_overview` and `diagnose` remain available for explicit troubleshooting. The experimental `inspect_tuner_log` and `inspect_event_stream` actions have been retired in the development version; the automated Core and TCP test suites cover the associated behavior. No APK is required or built.
+The passive `firetv_channel_manager.inspect_traffic` action reads counters without sending TV commands. `inspect_playback`, `inspect_channel_overview` and `diagnose` remain available for explicit troubleshooting. The experimental `inspect_tuner_log` and `inspect_event_stream` actions have been retired in version 1.2.2; the automated Core and TCP test suites cover the associated behavior. No APK is required or built.
+
+## 1.2.2
+
+Sender-list synchronization and restore temporarily suspend the native event stream and use the exclusive sequential ADB path. After completion or failure, a fresh playback sample restores normal monitoring. Disconnected TCP sockets are detected immediately rather than blocking the event loop until the read deadline. Unconfirmed commands are never replayed. The previous stable versions remain available. These changes passed 150 automated tests including Home Assistant Core 2026.12.0 with a simulated TCP timeout; the exact cause of the originally reported physical-TV timeout has not been independently established.
