@@ -64,7 +64,8 @@ async def main():
     assert switch.writes == writes
     manager.command.return_value = sample("mWakefulness=Awake\nmWakefulness=Asleep")
     await reader.read()
-    assert switch._attr_is_on is True and switch._attr_assumed_state
+    assert switch._attr_is_on is True and not switch._attr_assumed_state
+    assert switch.extra_state_attributes["power_confirmed"] is False
     assert switch.writes == writes + 1
     async with manager.lock:
         assert (await reader.read())["status"] == "busy"
@@ -75,6 +76,8 @@ async def main():
     await switch.async_turn_on()
     assert switch._attr_is_on is True
     manager.set_power.assert_awaited_once_with("on")
+    manager.power_state.assert_not_awaited()
+    assert switch.extra_state_attributes["power_confirmed"] is True
     await switch.async_will_remove_from_hass()
     publish_power(manager, "off")
     assert switch._attr_is_on is True
@@ -82,16 +85,19 @@ async def main():
     del manager.observed_power
     second = TelevisionSwitch(entry, manager)
     await second.async_added_to_hass()
-    assert second._attr_available and second._attr_is_on is None and second._attr_assumed_state
+    assert second._attr_available and second._attr_is_on is None and not second._attr_assumed_state
+    assert second.extra_state_attributes["power_confirmed"] is False
     restored = TelevisionSwitch(entry, manager)
     restored.restored_state = types.SimpleNamespace(state="off")
     await restored.async_added_to_hass()
-    assert restored._attr_available and restored._attr_is_on is False and restored._attr_assumed_state
+    assert restored._attr_available and restored._attr_is_on is False and not restored._attr_assumed_state
+    assert restored.extra_state_attributes["power_confirmed"] is False
     await restored.async_will_remove_from_hass()
     manager.power_observed = second._apply_power
     manager.command.return_value = sample("mWakefulness=Awake")
     await reader.read()
     assert second._attr_is_on is True and not second._attr_assumed_state
+    assert second.extra_state_attributes["power_confirmed"] is True
     assert observed_power("mWakefulness=Dreaming") == "on"
     assert observed_power("") is None
     print("Confirmed power propagation, both setup orders, standby, non-live TV, busy and ambiguous samples; no additional ADB read.")
@@ -168,6 +174,48 @@ async def verify_direct_wake_order():
     scope["wake_via_dial"].assert_not_awaited()
     print("Explicit power-on dispatches WOL before any ADB status read.")
 
+async def verify_duplicate_power_requests():
+    entry = types.SimpleNamespace(entry_id="power")
+    entered, finish = asyncio.Event(), asyncio.Event()
+    calls = []
+    async def set_power(expected):
+        calls.append(expected)
+        entered.set()
+        await finish.wait()
+    manager = types.SimpleNamespace(transport=object(), lock=asyncio.Lock(),
+        set_power=set_power, power_state=AsyncMock(side_effect=AssertionError("redundant ADB read")))
+    switch = TelevisionSwitch(entry, manager)
+    switch.restored_state = types.SimpleNamespace(state="off")
+    await switch.async_added_to_hass()
+    first = asyncio.create_task(switch.async_turn_on())
+    await entered.wait()
+    duplicate = asyncio.create_task(switch.async_turn_on())
+    await asyncio.sleep(0)
+    assert not duplicate.done() and calls == ["on"]
+    finish.set()
+    await asyncio.gather(first, duplicate)
+    assert calls == ["on"] and switch._attr_is_on is True
+    assert switch.extra_state_attributes["power_confirmed"] and not manager.lock.locked()
+    manager.power_state.assert_not_awaited()
+    # Do not bypass sender-list maintenance.
+    async with manager.lock:
+        try: await switch.async_turn_off()
+        except RuntimeError as exc: assert "TV-Vorgang" in str(exc)
+        else: raise AssertionError("maintenance lock ignored")
+    assert calls == ["on"]
+    # A failed command preserves the last observed state and marks it stale.
+    async def fail(expected):
+        raise RuntimeError("unconfirmed")
+    manager.set_power = fail
+    try: await switch.async_turn_off()
+    except RuntimeError: pass
+    else: raise AssertionError("failed command falsely acknowledged")
+    assert switch._attr_is_on is True and not switch._attr_assumed_state
+    assert not switch.extra_state_attributes["power_confirmed"]
+    assert not manager.lock.locked() and switch._power_task is None
+    print("Duplicate power commands joined, confirmed toggle updated without extra ADB read, maintenance protected.")
+
+asyncio.run(verify_duplicate_power_requests())
 asyncio.run(verify_direct_wake_order())
 asyncio.run(main())
 asyncio.run(verify_lock_contention())

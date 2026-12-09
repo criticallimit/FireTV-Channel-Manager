@@ -1,3 +1,5 @@
+import asyncio
+
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity import DeviceInfo
@@ -23,6 +25,9 @@ class TelevisionSwitch(SwitchEntity, RestoreEntity):
 
     def __init__(self, entry, manager):
         self.manager = manager
+        self._power_task = None
+        self._power_target = None
+        self._power_confirmed = False
         self._attr_unique_id = f"{entry.entry_id}_power"
         self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Smart TV Manager for Amazon Fire TV", manufacturer="Fire TV", model="Fire TV Smart TV")
 
@@ -31,7 +36,7 @@ class TelevisionSwitch(SwitchEntity, RestoreEntity):
         if self.manager.transport is not None:
             last = await self.async_get_last_state()
             self._attr_available = True
-            self._attr_assumed_state = True
+            self._power_confirmed = False
             if last is not None and last.state in ("on", "off"):
                 self._attr_is_on = last.state == "on"
             self.manager.power_observed = self._apply_power
@@ -39,7 +44,7 @@ class TelevisionSwitch(SwitchEntity, RestoreEntity):
             state = getattr(self.manager, "observed_power", None)
             if state in ("on", "off"):
                 self._attr_is_on = state == "on"
-                self._attr_assumed_state = not getattr(self.manager, "power_confirmed", True)
+                self._power_confirmed = getattr(self.manager, "power_confirmed", True)
             self.async_write_ha_state()
             return
         self.async_on_remove(async_track_state_change_event(
@@ -55,17 +60,22 @@ class TelevisionSwitch(SwitchEntity, RestoreEntity):
     @callback
     def _apply_power(self, state):
         if state not in ("on", "off"):
-            # Keep the last known state, but offer both explicit commands.
-            if not self._attr_assumed_state:
-                self._attr_assumed_state = True
+            # Retain the last observed value, not a guess that loss of ADB means off.
+            # Expose stale status explicitly without changing the toggle presentation.
+            if self._power_confirmed:
+                self._power_confirmed = False
                 self.async_write_ha_state()
             return
         value = state == "on"
-        if not self._attr_available or self._attr_is_on != value or self._attr_assumed_state:
+        if not self._attr_available or self._attr_is_on != value or not self._power_confirmed:
             self._attr_available = True
-            self._attr_assumed_state = False
+            self._power_confirmed = True
             self._attr_is_on = value
             self.async_write_ha_state()
+
+    @property
+    def extra_state_attributes(self):
+        return {"power_confirmed": self._power_confirmed}
 
     @callback
     def _apply_source(self, state):
@@ -79,6 +89,7 @@ class TelevisionSwitch(SwitchEntity, RestoreEntity):
         else:
             self._attr_available = False
             self._attr_is_on = None
+        self._power_confirmed = self._attr_available
         self.async_write_ha_state()
 
     @callback
@@ -86,22 +97,50 @@ class TelevisionSwitch(SwitchEntity, RestoreEntity):
         self._apply_source(event.data.get("new_state"))
 
     async def _change(self, expected):
+        # Join duplicate switch requests instead of rejecting them as a busy TV.
+        # Opposite requests are serialized; a failed/uncertain prior request is
+        # not silently replayed. Maintenance and other controls retain their lock.
+        while self._power_task is not None and not self._power_task.done():
+            pending = self._power_task
+            same_target = self._power_target == expected
+            await asyncio.shield(pending)
+            if same_target:
+                return
+        task = asyncio.create_task(self._execute_change(expected))
+        self._power_task = task
+        self._power_target = expected
+        try:
+            await task
+        finally:
+            if self._power_task is task:
+                self._power_task = None
+                self._power_target = None
+
+    async def _execute_change(self, expected):
         async with control_access(self.manager):
             self.manager.cancel = False
+            set_power = getattr(self.manager, "set_remote_power", self.manager.set_power)
+            if self.manager.transport is not None:
+                try:
+                    await set_power(expected)
+                except (Exception, asyncio.CancelledError):
+                    publish_power(self.manager, None)
+                    raise
+                # Both direct power paths return only after confirmation.
+                # Do not hold the lock for a redundant ADB read.
+                publish_power(self.manager, expected)
+                return
             try:
-                set_power = getattr(self.manager, "set_remote_power", self.manager.set_power)
                 await set_power(expected)
             finally:
                 try:
                     state = await self.manager.power_state()
                 except Exception:
                     state = "unknown"
-                if self.manager.transport is not None:
-                    publish_power(self.manager, state)
-                else:
-                    self._attr_available = state in ("on", "off")
-                    self._attr_is_on = state == "on" if state in ("on", "off") else None
-                    self.async_write_ha_state()
+                self._attr_available = state in ("on", "off")
+                self._attr_is_on = state == "on" if state in ("on", "off") else None
+                self._power_confirmed = self._attr_available
+                self.async_write_ha_state()
 
     async def async_turn_on(self, **kwargs):
         await self._change("on")
