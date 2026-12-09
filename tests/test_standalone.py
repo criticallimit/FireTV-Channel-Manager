@@ -172,6 +172,7 @@ class StandaloneTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(report["totals"]["in_progress"], 0)
         self.assertNotIn("private", repr(report))
         self.assertNotIn("ZDF", repr(report))
+        self.assertEqual(report["error_types_by_stage"], {"connect": {}, "shell": {"OSError": 1}})
         self.assertEqual(transport.traffic.snapshot()["totals"], report["totals"])
         self.assertEqual(device.shell.await_count, 2)
         await transport.close()
@@ -190,6 +191,8 @@ class StandaloneTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(totals["failed"], 1)
         self.assertEqual(totals["cancelled"], 1)
         self.assertEqual(totals["in_progress"], 0)
+        self.assertEqual(transport.traffic.snapshot()["error_types_by_stage"],
+                         {"connect": {"OSError": 1}, "shell": {}})
 
     async def test_wake_packet_and_retry_without_ha_services(self):
         hass = types.SimpleNamespace(async_add_executor_job=AsyncMock())

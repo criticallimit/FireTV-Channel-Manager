@@ -82,7 +82,11 @@ class Manager:
     async def power_state(self):
         # Prefer actual Android wakefulness to possibly stale HA state.
         try:
-            raw = await self.command("dumpsys power")
+            # Same device-side filter already verified in the playback probe.
+            # Preserve the legacy HA ADB service path.
+            command = ("dumpsys power | grep -E 'mWakefulness=' | head -n 4"
+                       if getattr(self, "transport", None) is not None else "dumpsys power")
+            raw = await self.command(command)
             match = re.search(r"(?m)^\s*mWakefulness=(Awake|Asleep|Dozing|Dreaming)\b", raw)
             if match:
                 return "off" if match.group(1) in ("Asleep", "Dozing") else "on"

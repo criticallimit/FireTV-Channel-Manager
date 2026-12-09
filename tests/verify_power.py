@@ -221,6 +221,38 @@ async def verify_duplicate_power_requests():
     assert not manager.lock.locked() and switch._power_task is None
     print("Duplicate power commands joined, confirmed toggle updated without extra ADB read, maintenance protected.")
 
+async def verify_filtered_power():
+    import ast
+    import re
+    from fcm_power_test.traffic import category
+    source = (Path(__file__).resolve().parents[1] / "custom_components/firetv_channel_manager/button.py").read_text()
+    cls = next(node for node in ast.parse(source).body
+               if isinstance(node, ast.ClassDef) and node.name == "Manager")
+    cls.body = [node for node in cls.body if isinstance(node, ast.AsyncFunctionDef) and node.name == "power_state"]
+    scope = {"re": re}
+    exec(compile(ast.Module(body=[cls], type_ignores=[]), "<power-filter-test>", "exec"), scope)
+    manager = scope["Manager"]()
+    manager.transport = object()
+    manager.command = AsyncMock()
+    for raw, expected in (("  mWakefulness=Awake\n", "on"),
+                          ("  mWakefulness=Dreaming\n", "on"),
+                          ("  mWakefulness=Asleep\n", "off"),
+                          ("  mWakefulness=Dozing\n", "off"), ("", "unknown")):
+        manager.command.return_value = raw
+        assert await manager.power_state() == expected
+        command = manager.command.await_args.args[0]
+        assert command == "dumpsys power | grep -E 'mWakefulness=' | head -n 4"
+        assert category(command) == "power_status"
+    manager.command.side_effect = OSError("offline")
+    assert await manager.power_state() == "unknown"
+    manager.transport = None
+    manager.command.side_effect = None
+    manager.command.return_value = "  mWakefulness=Awake\n"
+    assert await manager.power_state() == "on"
+    manager.command.assert_awaited_with("dumpsys power")
+    print("Filtered direct power query preserves wakefulness mapping; legacy query unchanged.")
+
+asyncio.run(verify_filtered_power())
 asyncio.run(verify_duplicate_power_requests())
 asyncio.run(verify_direct_wake_order())
 asyncio.run(main())

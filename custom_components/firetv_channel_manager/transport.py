@@ -137,9 +137,11 @@ class DirectADB:
             measurement = self.traffic.begin(command)
             outcome = "failed"
             response = None
+            stage = "connect"
             try:
                 async with asyncio.timeout(45):
                     await self._connect()
+                    stage = "shell"
                     self.traffic.shell_started(measurement, command)
                     response = await self.device.shell(command, transport_timeout_s=5,
                                                        read_timeout_s=35, timeout_s=40)
@@ -150,6 +152,7 @@ class DirectADB:
                 await self._close()
                 raise
             except Exception as exc:
+                self.traffic.record_error(stage, exc)
                 await self._close()
                 raise HomeAssistantError("ADB-Verbindung/Befehl fehlgeschlagen: " +
                                          type(exc).__name__) from exc

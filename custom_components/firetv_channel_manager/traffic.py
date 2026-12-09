@@ -12,7 +12,7 @@ def category(command):
         return ("playback_regular" if ("logcat -d -t 3000 -v epoch" in command
                 or ("logcat -d -t '" in command and "tvsdk_HbbTvTisSession:I" in command))
                 else "playback_history_or_diagnostic")
-    if command == "dumpsys power":
+    if command in ("dumpsys power", "dumpsys power | grep -E 'mWakefulness=' | head -n 4"):
         return "power_status"
     return "other"
 
@@ -22,6 +22,15 @@ class TrafficCounters:
         self.started_at = datetime.now(timezone.utc).isoformat()
         self.started = monotonic()
         self.counts = {key: dict.fromkeys(COUNTERS, 0) for key in CATEGORIES}
+        self.errors = {"connect": {}, "shell": {}}
+
+    def record_error(self, stage, exc):
+        # Exception class only, no message, addresses, payload or credentials.
+        types = self.errors[stage]
+        name = type(exc).__name__
+        if name not in types and len(types) >= 16:
+            name = "Other"
+        types[name] = types.get(name, 0) + 1
 
     def begin(self, command):
         key = category(command)
@@ -50,4 +59,5 @@ class TrafficCounters:
             row["in_progress"] = row["attempts"] - row["succeeded"] - row["failed"] - row["cancelled"]
         return {"since_utc": self.started_at, "elapsed_seconds": round(monotonic() - self.started, 1),
                 "scope": "direct_adb_shell_and_local_epg", "byte_unit": "utf8_application_payload_estimate",
-                "totals": totals, "categories": categories}
+                "totals": totals, "categories": categories,
+                "error_types_by_stage": {stage: dict(counts) for stage, counts in self.errors.items()}}
