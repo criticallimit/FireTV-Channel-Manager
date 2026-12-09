@@ -513,7 +513,7 @@ class ProgrammeNumberTests(unittest.IsolatedAsyncioTestCase):
                 "actual_base64": base64.b64encode(raw).decode()}}
             manager = types.SimpleNamespace(lock=asyncio.Lock(), cancel=False,
                 store=types.SimpleNamespace(async_load=AsyncMock(return_value=data)),
-                command=AsyncMock(return_value="SENT"))
+                command=AsyncMock(), remote_number_https=AsyncMock(return_value=True))
             entity = ProgrammeNumber(types.SimpleNamespace(entry_id="test"), manager)
             await entity.refresh(write=False)
             self.assertIsNone(entity._attr_native_value)
@@ -530,21 +530,25 @@ class ProgrammeNumberTests(unittest.IsolatedAsyncioTestCase):
             manager.command.assert_not_awaited()
             await entity.async_set_native_value(6.0)
             self.assertEqual(entity._attr_native_value, 1049)
-            manager.command.assert_awaited_once()
+            manager.remote_number_https.assert_awaited_once_with(6)
+            manager.command.assert_not_awaited()
             entity.apply_playback({"status": "live_tv", "number": 6})
             self.assertEqual(entity._attr_native_value, 6)
-            manager.command.assert_awaited_once()
+            manager.remote_number_https.assert_awaited_once_with(6)
+            manager.command.assert_not_awaited()
             entity.apply_playback({"status": "off"})
             self.assertIsNone(entity._attr_native_value)
             for invalid in (7, 6.5, 0, float("nan"), True):
                 with self.assertRaises(RuntimeError):
                     await entity.async_set_native_value(invalid)
-            manager.command.assert_awaited_once()
+            manager.remote_number_https.assert_awaited_once_with(6)
+            manager.command.assert_not_awaited()
             manager.store.async_load.return_value = {}
             await entity.refresh()
             self.assertFalse(entity._attr_available)
             self.assertIsNone(entity._attr_native_value)
-            manager.command.assert_awaited_once()
+            manager.remote_number_https.assert_awaited_once_with(6)
+            manager.command.assert_not_awaited()
             await entity.async_will_remove_from_hass()
             self.assertIsNone(manager.programme_refresh)
             self.assertIsNone(manager.programme_observed)
