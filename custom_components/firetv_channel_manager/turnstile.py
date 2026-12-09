@@ -30,7 +30,14 @@ class ConnectionNotSent(NotSent):
     """Connection could not be established; a DIAL reactivation is safe."""
 
 
+class FingerprintChanged(NotSent):
+    """Never re-pair or bypass the stored fingerprint automatically."""
+
+
 MAX_RESPONSE = 65536
+DIAL_START_DELAY = 2.0
+READINESS_DELAYS = (DIAL_START_DELAY, 1.0, 1.0)
+READINESS_TIMEOUT = 10.0
 PRIVATE_NETS = tuple(ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 
 
@@ -96,27 +103,44 @@ async def request(hass, host, fingerprint, method, path, *, token=None, body=Non
                     payload = None
             return response.status, payload
     except aiohttp.ServerFingerprintMismatch:
-        raise NotSent("Turnstile TLS fingerprint changed; explicit PIN pairing required.") from None
+        raise FingerprintChanged("Turnstile TLS-Zertifikat geändert; erneute PIN-Kopplung erforderlich.") from None
     except aiohttp.ClientConnectorError as exc:
-        raise ConnectionNotSent("Turnstile connection failed before request: " + type(exc).__name__) from None
+        errno = getattr(exc.os_error, "errno", None)
+        reason = type(exc.os_error).__name__
+        detail = f"{type(exc).__name__}/{reason}" + (f" (errno {errno})" if isinstance(errno, int) else "")
+        raise ConnectionNotSent("Turnstile-Verbindungsaufbau fehlgeschlagen: " + detail) from None
     except (aiohttp.ClientError, OSError, TimeoutError) as exc:
         # Never echo HTTP headers, PIN, token or response body in errors.
         raise HomeAssistantError("Turnstile HTTPS request failed: " + type(exc).__name__) from None
+
+
+async def dial_launch(hass, host):
+    """DIAL start request with explicit empty body and plain-text content type."""
+    host = local_host(host)
+    try:
+        session = async_get_clientsession(hass)
+        async with session.post(f"http://{host}:8009/apps/FireTVRemote",
+                data=b"", headers={"Content-Type": "text/plain; charset=utf-8"},
+                allow_redirects=False, timeout=aiohttp.ClientTimeout(total=5)) as response:
+            status = response.status
+            response.release()
+            return status
+    except (aiohttp.ClientError, OSError, TimeoutError) as exc:
+        errno = getattr(getattr(exc, "os_error", exc), "errno", None)
+        detail = type(exc).__name__ + (f" (errno {errno})" if isinstance(errno, int) else "")
+        raise NotSent("DIAL-Verbindung fehlgeschlagen: " + detail) from None
 
 
 async def start_pairing(hass, host):
     """Explicitly activate the documented remote service, then request the PIN."""
     host = local_host(host)
     try:
-        session = async_get_clientsession(hass)
-        async with session.post(f"http://{host}:8009/apps/FireTVRemote",
-                allow_redirects=False, timeout=aiohttp.ClientTimeout(total=5)) as response:
-            # DIAL can already be active; the HTTPS result is authoritative.
-            response.release()
-    except (aiohttp.ClientError, OSError, TimeoutError):
-        pass
-    # The original app waits 200 ms after DIAL before checking Turnstile.
-    await asyncio.sleep(0.2)
+        status = await dial_launch(hass, host)
+        _LOGGER.debug("DIAL-PIN-Aktivierung: HTTP %s", status)
+    except NotSent as exc:
+        # The TLS result is authoritative if the service was already active.
+        _LOGGER.warning("DIAL-PIN-Aktivierung: %s", exc)
+    await asyncio.sleep(DIAL_START_DELAY)
     fingerprint = await discover_certificate(host)
     status, _ = await request(hass, host, fingerprint, "POST", DISPLAY,
                               body={"friendlyName": "Home Assistant Fire TV Manager"})
@@ -181,6 +205,34 @@ def configured_pairing(entry):
     return host, fingerprint, token
 
 
+async def wait_turnstile_ready(hass, pairing):
+    """Only repeat the read-only status check within a bounded startup window."""
+    host, fingerprint, token = pairing
+    last = "keine Statusantwort"
+    try:
+        async with asyncio.timeout(READINESS_TIMEOUT):
+            for delay in READINESS_DELAYS:
+                await asyncio.sleep(delay)
+                try:
+                    status, _ = await request(hass, host, fingerprint, "GET", READ_ROUTES[0], token=token)
+                except FingerprintChanged:
+                    raise
+                except HomeAssistantError as exc:
+                    last = str(exc)
+                    _LOGGER.debug("Turnstile noch nicht bereit: %s", last)
+                    continue
+                if 200 <= status < 300:
+                    return
+                last = f"Status HTTP {status}"
+                if status in (401, 403):
+                    raise NotSent(last + "; PIN-Kopplung prüfen.")
+                if status not in (502, 503, 504):
+                    raise NotSent(last)
+    except TimeoutError:
+        last += "; Bereitschafts-Zeitlimit erreicht"
+    raise NotSent("Turnstile nach DIAL nicht bereit: " + last)
+
+
 async def paired_post(hass, entry, pairing, path, *, body=None, reconnect=False):
     """Retry only after a proven pre-send connection failure, with the same pin.
 
@@ -193,20 +245,24 @@ async def paired_post(hass, entry, pairing, path, *, body=None, reconnect=False)
         kwargs["body"] = body
     try:
         return await request(hass, host, fingerprint, "POST", path, **kwargs)
-    except ConnectionNotSent:
+    except ConnectionNotSent as initial:
         if not reconnect:
             raise
-        _LOGGER.warning("HTTPS-Verbindung vor Versand fehlgeschlagen; DIAL-Wiederverbindung.")
-        await wake_via_dial(hass, entry)
-        await asyncio.sleep(0.2)
+        _LOGGER.warning("HTTPS vor Versand fehlgeschlagen: %s; DIAL-Wiederverbindung.", initial)
+        dial_result = "unbekannt"
         try:
-            status, _ = await request(hass, host, fingerprint, "GET", READ_ROUTES[0], token=token)
-        except HomeAssistantError as exc:
-            _LOGGER.warning("HTTPS-Wiederverbindung: %s", exc)
-            raise NotSent("Turnstile nach DIAL nicht erreichbar; Steuerbefehl noch nicht gesendet.") from None
-        if not 200 <= status < 300:
-            _LOGGER.warning("HTTPS-Wiederverbindung: Status HTTP %s; Steuerbefehl noch nicht gesendet.", status)
-            raise NotSent("Turnstile-Status nach DIAL HTTP " + str(status)) from None
+            status = await dial_launch(hass, host)
+            dial_result = f"HTTP {status}"
+        except NotSent as exc:
+            dial_result = str(exc)
+        try:
+            await wait_turnstile_ready(hass, pairing)
+        except FingerprintChanged:
+            raise
+        except NotSent as exc:
+            raise NotSent(f"{exc}; DIAL {dial_result}; ursprünglicher Fehler: {initial}; Steuerbefehl noch nicht gesendet.") from None
+        # The first POST definitely failed before sending. Send once now;
+        # never replay if the outcome of this POST is uncertain.
         return await request(hass, host, fingerprint, "POST", path, **kwargs)
 
 
@@ -243,19 +299,18 @@ async def send_command(hass, entry, action, *, reconnect=False):
 
 
 async def wake_via_dial(hass, entry):
-    """Activate the remote service after explicit wake or confirmed-on reconnect."""
+    """Explicit wake via DIAL. A successful response is not a power reading."""
     pairing = configured_pairing(entry)
     if pairing is None:
         return False
     host, _, _ = pairing
     try:
-        session = async_get_clientsession(hass)
-        async with session.post(f"http://{host}:8009/apps/FireTVRemote",
-                allow_redirects=False, timeout=aiohttp.ClientTimeout(total=5)) as response:
-            response.release()
-            return 200 <= response.status < 300
-    except (aiohttp.ClientError, OSError, TimeoutError):
-        # Wake is a discrete on request, never a power toggle.
+        status = await dial_launch(hass, host)
+        if not 200 <= status < 300:
+            _LOGGER.warning("DIAL-Einschalten: HTTP %s", status)
+        return 200 <= status < 300
+    except NotSent as exc:
+        _LOGGER.warning("DIAL-Einschalten: %s", exc)
         return False
 
 

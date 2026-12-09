@@ -56,19 +56,56 @@ async def main():
     calls.clear()
     async def reconnect_request(hass,host,fingerprint,method,path,**kwargs):
         calls.append((method,path))
-        if len(calls)==1: raise rest.ConnectionNotSent("connect")
+        if len(calls) <= 2:
+            raise rest.ConnectionNotSent("connect")
         return 200, {}
     rest.request = reconnect_request
-    with patch.object(rest,"wake_via_dial",AsyncMock(return_value=True)) as wake:
+    with patch.object(rest,"dial_launch",AsyncMock(return_value=201)) as wake, patch.object(rest.asyncio,"sleep",AsyncMock()) as sleep:
         assert await rest.send_command(None,entry,"volume_up",reconnect=True)
-        wake.assert_awaited_once()
-    assert calls == [("POST","/v1/FireTV?action=volume_up"),("GET",rest.READ_ROUTES[0]),("POST","/v1/FireTV?action=volume_up")]
+        wake.assert_awaited_once_with(None,"192.168.1.2")
+        assert [x.args[0] for x in sleep.await_args_list] == [2.0,1.0]
+    assert calls == [("POST","/v1/FireTV?action=volume_up"),("GET",rest.READ_ROUTES[0]),("GET",rest.READ_ROUTES[0]),("POST","/v1/FireTV?action=volume_up")]
     calls.clear()
-    async def mismatch(*args,**kwargs): raise rest.NotSent("fingerprint changed")
+    async def mismatch(*args,**kwargs): raise rest.FingerprintChanged("fingerprint changed")
     rest.request = mismatch
-    with patch.object(rest,"wake_via_dial",AsyncMock()) as wake:
+    with patch.object(rest,"dial_launch",AsyncMock()) as wake:
         await must_fail(rest.send_command(None,entry,"volume_up",reconnect=True),"fingerprint")
         wake.assert_not_awaited()
+    calls.clear()
+    async def auth_after_dial(hass,host,fingerprint,method,path,**kwargs):
+        calls.append(method)
+        if method=="POST": raise rest.ConnectionNotSent("initial errno 111")
+        return 403, {}
+    rest.request = auth_after_dial
+    with patch.object(rest,"dial_launch",AsyncMock(return_value=201)), patch.object(rest.asyncio,"sleep",AsyncMock()):
+        await must_fail(rest.send_command(None,entry,"volume_up",reconnect=True),"Status HTTP 403")
+    assert calls == ["POST","GET"]
+    calls.clear()
+    async def failed_after_dial(hass,host,fingerprint,method,path,**kwargs):
+        calls.append(method)
+        raise rest.ConnectionNotSent("errno 111")
+    rest.request = failed_after_dial
+    with patch.object(rest,"dial_launch",AsyncMock(return_value=404)), patch.object(rest.asyncio,"sleep",AsyncMock()):
+        await must_fail(rest.send_command(None,entry,"volume_up",reconnect=True),"DIAL HTTP 404")
+    assert calls == ["POST","GET","GET","GET"]
+    calls.clear()
+    async def changed_after_dial(hass,host,fingerprint,method,path,**kwargs):
+        calls.append(method)
+        if method=="POST": raise rest.ConnectionNotSent("connect")
+        raise rest.FingerprintChanged("fingerprint changed")
+    rest.request = changed_after_dial
+    with patch.object(rest,"dial_launch",AsyncMock(return_value=201)), patch.object(rest.asyncio,"sleep",AsyncMock()):
+        await must_fail(rest.send_command(None,entry,"volume_up",reconnect=True),"fingerprint")
+    assert calls == ["POST","GET"]
+    calls.clear()
+    async def ambiguous(hass,host,fingerprint,method,path,**kwargs):
+        calls.append(method)
+        raise RuntimeError("timeout after send")
+    rest.request = ambiguous
+    with patch.object(rest,"dial_launch",AsyncMock()) as wake:
+        await must_fail(rest.send_command(None,entry,"volume_down",reconnect=True),"timeout after send")
+        wake.assert_not_awaited()
+    assert calls == ["POST"]
     calls.clear()
     async def release_error(hass,host,fingerprint,method,path,**kwargs):
         calls.append(kwargs["body"]["keyActionType"])
