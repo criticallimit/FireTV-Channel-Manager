@@ -41,9 +41,43 @@ async def main():
     try: rest.local_host("8.8.8.8")
     except RuntimeError: pass
     else: raise AssertionError("public host")
+    # Accepted command, definite rejection and ambiguous delivery are distinct.
+    calls.clear()
+    assert await rest.send_command(None, entry, "volume_up")
+    assert calls == [("POST", "/v1/FireTV?action=volume_up", {"token": "test-token"})]
+    assert not await rest.send_command(None, entry, "channel_up")
+    async def rejected(*args, **kwargs):
+        return 403, {"description": "Request uri is unauthorized"}
+    rest.request = rejected
+    assert not await rest.send_command(None, entry, "mute")
+    async def uncertain(*args, **kwargs):
+        raise RuntimeError("timeout after send")
+    rest.request = uncertain
+    try: await rest.send_command(None, entry, "mute")
+    except RuntimeError: pass
+    else: raise AssertionError("ambiguous request swallowed")
+    async def not_sent(*args, **kwargs):
+        raise rest.NotSent("connect")
+    rest.request = not_sent
+    assert not await rest.send_command(None, entry, "sleep")
     rest.request = original
     try: await rest.request(None, "192.168.1.2", "a"*64, "POST", "/other")
     except RuntimeError: pass
     else: raise AssertionError("unapproved request")
-    print("Pairing request schema, GET allowlist, private host and credential redaction verified in fixture.")
+    from fcm_rest_test.controls import press_remote_key
+    manager = types.SimpleNamespace(lock=asyncio.Lock(), remote_https=AsyncMock(return_value=True),
+        command=AsyncMock(return_value="SENT"), power_state=AsyncMock(return_value="on"))
+    await press_remote_key(manager, "volume_up")
+    manager.command.assert_not_awaited()
+    manager.power_state.assert_not_awaited()
+    manager.remote_https.return_value = False
+    await press_remote_key(manager, "mute")
+    manager.command.assert_awaited_once_with("input keyevent 164 && echo SENT")
+    manager.command.reset_mock()
+    manager.remote_https.side_effect = RuntimeError("uncertain")
+    try: await press_remote_key(manager, "mute")
+    except RuntimeError: pass
+    else: raise AssertionError("ambiguous command did not fail")
+    manager.command.assert_not_awaited()
+    print("Pairing, command allowlist, safe fallback and no replay after uncertain delivery verified in fixture.")
 asyncio.run(main())

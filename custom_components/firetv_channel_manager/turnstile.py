@@ -1,4 +1,4 @@
-"""Opt-in local PIN pairing and read-only Turnstile REST inspection."""
+"""Opt-in local PIN pairing, HTTPS remote commands and status inspection."""
 import asyncio
 import hashlib
 import ipaddress
@@ -14,7 +14,13 @@ OPTION = "turnstile_pairing"
 API_KEY = "0987654321"
 DISPLAY = "/v1/FireTV/pin/display"
 VERIFY = "/v1/FireTV/pin/verify"
-READ_ROUTES = ("/v1/FireTV/status", "/v1/FireTV/properties", "/v1/FireTV2/", "/v1/FireTV/")
+READ_ROUTES = ("/v1/FireTV/status", "/v1/FireTV/properties")
+COMMANDS = frozenset(("volume_up", "volume_down", "mute", "sleep"))
+COMMAND_PATHS = frozenset("/v1/FireTV?action=" + action for action in COMMANDS)
+
+
+class NotSent(HomeAssistantError):
+    """Connection failed before sending a command; ADB fallback is safe."""
 MAX_RESPONSE = 65536
 PRIVATE_NETS = tuple(ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 
@@ -55,9 +61,9 @@ async def request(hass, host, fingerprint, method, path, *, token=None, body=Non
     host = local_host(host)
     if not re.fullmatch(r"[a-f0-9]{64}", fingerprint or ""):
         raise HomeAssistantError("Invalid TV TLS fingerprint.")
-    if (method, path) not in {("POST", DISPLAY), ("POST", VERIFY)} | {("GET", p) for p in READ_ROUTES}:
+    if (method, path) not in {("POST", DISPLAY), ("POST", VERIFY)} | {("POST", p) for p in COMMAND_PATHS} | {("GET", p) for p in READ_ROUTES}:
         raise HomeAssistantError("Unsupported Turnstile request.")
-    headers = {"X-Api-Key": API_KEY, "Accept": "application/json"}
+    headers = {"X-Api-Key": API_KEY, "Accept": "application/json", "Content-Type": "application/json; charset=utf-8"}
     if token is not None:
         headers["X-Client-Token"] = token
     kwargs = {"headers": headers, "ssl": aiohttp.Fingerprint(bytes.fromhex(fingerprint)),
@@ -80,6 +86,8 @@ async def request(hass, host, fingerprint, method, path, *, token=None, body=Non
                 except (ValueError, UnicodeError):
                     payload = None
             return response.status, payload
+    except (aiohttp.ClientConnectorError, aiohttp.ServerFingerprintMismatch) as exc:
+        raise NotSent("Turnstile connection failed before request: " + type(exc).__name__) from None
     except (aiohttp.ClientError, OSError, TimeoutError) as exc:
         # Never echo HTTP headers, PIN, token or response body in errors.
         raise HomeAssistantError("Turnstile HTTPS request failed: " + type(exc).__name__) from None
@@ -142,3 +150,63 @@ async def inspect(hass, entry):
         except HomeAssistantError as exc:
             report[route] = {"error": str(exc)}
     return report
+
+
+def configured_pairing(entry):
+    """Use only the saved token for the exact configured host and pinned certificate."""
+    if entry is None:
+        return None
+    pairing = entry.options.get(OPTION) or {}
+    if not pairing:
+        return None
+    host = local_host(entry.data.get("host"))
+    token, fingerprint = pairing.get("token"), pairing.get("fingerprint")
+    if (pairing.get("host") != host or not isinstance(token, str)
+            or not re.fullmatch(r"[!-~]{1,512}", token)
+            or not isinstance(fingerprint, str) or not re.fullmatch(r"[a-f0-9]{64}", fingerprint)):
+        return None
+    return host, fingerprint, token
+
+
+async def send_command(hass, entry, action):
+    """One explicit command. Return False only if no command was dispatched.
+
+    An HTTP acknowledgement does not prove a physical state change. Never
+    replay an uncertain non-idempotent command via ADB.
+    """
+    if action not in COMMANDS:
+        return False
+    pairing = configured_pairing(entry)
+    if pairing is None:
+        return False
+    host, fingerprint, token = pairing
+    try:
+        status, payload = await request(hass, host, fingerprint, "POST",
+            "/v1/FireTV?action=" + action, token=token)
+    except NotSent:
+        return False
+    if 200 <= status < 300:
+        return True
+    if status in (401, 403, 404, 405, 501):
+        return False
+    if status == 400 and isinstance(payload, dict) and payload.get("description") in (
+            "Bad arguments supplied", "Unsupported action", "UnsupportedAction"):
+        return False
+    raise HomeAssistantError(f"HTTPS-Steuerbefehl nicht bestätigt (HTTP {status}); keine doppelte Ausführung.")
+
+
+async def wake_via_dial(hass, entry):
+    """The documented remote activation POST, only after explicit user wake."""
+    pairing = configured_pairing(entry)
+    if pairing is None:
+        return False
+    host, _, _ = pairing
+    try:
+        session = async_get_clientsession(hass)
+        async with session.post(f"http://{host}:8009/apps/FireTVRemote",
+                allow_redirects=False, timeout=aiohttp.ClientTimeout(total=5)) as response:
+            response.release()
+            return 200 <= response.status < 300
+    except (aiohttp.ClientError, OSError, TimeoutError):
+        # Wake is a discrete on request, never a power toggle.
+        return False

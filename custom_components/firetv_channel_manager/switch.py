@@ -81,7 +81,8 @@ class TelevisionSwitch(SwitchEntity):
         async with self.manager.lock:
             self.manager.cancel = False
             try:
-                await self.manager.set_power(expected)
+                set_power = getattr(self.manager, "set_remote_power", self.manager.set_power)
+                await set_power(expected)
             finally:
                 try:
                     state = await self.manager.power_state()

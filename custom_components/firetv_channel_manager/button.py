@@ -1,5 +1,4 @@
 import asyncio
-import json
 import re
 import shlex
 import xml.etree.ElementTree as ET
@@ -14,8 +13,7 @@ from .guide_sync import prepare, stage, export_paths, read_verified, compare_exp
 from .controls import REMOTE_KEYS, press_remote_key
 from .operations import run_operation
 from .transport import DirectADB
-from .apk_export import export_turnstile
-from .turnstile import inspect as inspect_turnstile
+from .turnstile import send_command, wake_via_dial
 from .usb import cleanup_after_verified_sync, usb_action, format_usb_report
 from .broadcast_plan import save_broadcast_preview, plan_broadcast_restore
 from .broadcast_experimental import run_experimental
@@ -57,6 +55,7 @@ def import_completed(labels, filename, count):
 class Manager:
     def __init__(self, hass, entry):
         self.hass = hass
+        self.entry_id = entry.entry_id
         self.entity = entry.data.get("entity_id")
         self.host = entry.data.get("host")
         self.transport = DirectADB(hass, self.host, entry.data.get("mac")) if self.host else None
@@ -132,6 +131,28 @@ class Manager:
         else:
             await self.command("input keyevent 223")
             await self.wait_power("off", timeout=30, cancellable=False)
+
+    async def remote_https(self, kind):
+        entry = self.hass.config_entries.async_get_entry(self.entry_id)
+        return await send_command(self.hass, entry, kind)
+
+    async def set_remote_power(self, expected):
+        """Prefer the paired remote interface for explicit switch presses only."""
+        entry = self.hass.config_entries.async_get_entry(self.entry_id)
+        if expected == "on":
+            if await wake_via_dial(self.hass, entry):
+                try:
+                    await self.wait_power("on", timeout=10)
+                    return
+                except HomeAssistantError:
+                    if self.cancel:
+                        raise
+                    # Explicit wake is idempotent; keep the proven WOL/ADB fallback.
+        elif expected == "off":
+            if await self.remote_https("sleep"):
+                await self.wait_power("off", timeout=30, cancellable=False)
+                return
+        await self.set_power(expected)
 
     async def with_power(self, operation, restore=True):
         initial = await self.power_state()
@@ -548,7 +569,6 @@ async def async_setup_entry(hass, entry, async_add_entities):
     async_add_entities([ManagerButton(entry, manager, "transfer")])
     async_add_entities([RemoteButton(entry, manager, kind) for kind in REMOTE_KEYS])
     async_add_entities([USBButton(entry, manager, kind) for kind in ("list", "cleanup")])
-    async_add_entities([TurnstileExportButton(entry, manager), TurnstileInspectButton(entry, manager)])
 
 
 class ManagerButton(ButtonEntity):
@@ -607,57 +627,3 @@ class USBButton(ButtonEntity):
                     title="Fire TV – USB-Dateien",
                     notification_id=self.manager.notification_id + "_usb")
 
-
-class TurnstileExportButton(ButtonEntity):
-    """Temporary diagnostic, no automatic device action."""
-    _attr_has_entity_name = True
-    _attr_should_poll = False
-    _attr_entity_category = EntityCategory.DIAGNOSTIC
-    _attr_name = "TV-System-APKs exportieren"
-    _attr_icon = "mdi:package-down"
-
-    def __init__(self, entry, manager):
-        self.manager = manager
-        self._attr_unique_id = f"{entry.entry_id}_turnstile_export"
-        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Smart TV Manager for Amazon Fire TV", manufacturer="Fire TV", model="Fire TV Smart TV")
-
-    async def async_press(self):
-        try:
-            link = await export_turnstile(self.manager, system=True)
-            message = "[TV-System-APKs herunterladen](" + link + ")\n\nEinmaliger Download, 10 Minuten gültig. APK-Dateien, Prüfsummen und eventuell fehlende Pakete im ZIP. Nichts auf dem Fernseher installiert. Bei Bedarf Link in neuem Tab öffnen (Rechtsklick)."
-        except Exception as exc:
-            message = "Export fehlgeschlagen: " + str(exc)
-            raise HomeAssistantError(message) from exc
-        finally:
-            persistent_notification.async_create(self.manager.hass, message,
-                title="Fire TV – System-Export",
-                notification_id=self.manager.notification_id + "_turnstile")
-
-
-class TurnstileInspectButton(ButtonEntity):
-    """Read only documented REST responses after optional pairing."""
-    _attr_has_entity_name = True
-    _attr_should_poll = False
-    _attr_entity_category = EntityCategory.DIAGNOSTIC
-    _attr_name = "HTTPS-Gerätestatus abfragen"
-    _attr_icon = "mdi:lan-connect"
-
-    def __init__(self, entry, manager):
-        self.entry, self.manager = entry, manager
-        self._attr_unique_id = f"{entry.entry_id}_https_inspect"
-        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Smart TV Manager for Amazon Fire TV", manufacturer="Fire TV", model="Fire TV Smart TV")
-
-    async def async_press(self):
-        try:
-            entry = self.manager.hass.config_entries.async_get_entry(self.entry.entry_id)
-            report = await inspect_turnstile(self.manager.hass, entry)
-            message = json.dumps(report, ensure_ascii=False, indent=2)
-            message = "HTTPS – GET-Antworten:\n\n" + "\n".join("    " + line for line in message[:30000].splitlines())
-        except HomeAssistantError as exc:
-            message = str(exc)
-            raise
-        finally:
-            if "message" in locals():
-                persistent_notification.async_create(self.manager.hass, message,
-                    title="Fire TV – HTTPS-Diagnose",
-                    notification_id=self.manager.notification_id + "_https")

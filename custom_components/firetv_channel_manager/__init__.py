@@ -95,7 +95,7 @@ def _register_tune_service(hass):
 
 async def async_setup_entry(hass, entry):
     registry = er.async_get(hass)
-    obsolete = {f'{entry.entry_id}_{kind}' for kind in ('install', 'diagnose', 'result', 'backup', 'status', 'guide', 'import', 'verify', 'cancel', 'original', 'diagnose_csv')}
+    obsolete = {f'{entry.entry_id}_{kind}' for kind in ('install', 'diagnose', 'result', 'backup', 'status', 'guide', 'import', 'verify', 'cancel', 'original', 'diagnose_csv', 'turnstile_export', 'https_inspect')}
     for item in er.async_entries_for_config_entry(registry, entry.entry_id):
         if item.platform == DOMAIN and item.unique_id in obsolete:
             registry.async_remove(item.entity_id)

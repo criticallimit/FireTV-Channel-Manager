@@ -1,2 +1,1 @@
-1.2.1-beta.8
-ci dependency and options flow fixture correction
+1.2.1-beta.9

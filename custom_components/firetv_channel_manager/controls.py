@@ -17,6 +17,10 @@ async def press_remote_key(manager, kind):
     if manager.lock.locked():
         raise HomeAssistantError("Senderverwaltung läuft bereits. TV-Steuerung vorübergehend gesperrt.")
     async with manager.lock:
+        https = getattr(manager, "remote_https", None)
+        if kind in ("volume_up", "volume_down", "mute") and https is not None:
+            if await https(kind):
+                return
         if await manager.power_state() != "on":
             raise HomeAssistantError("Fernseher zuerst einschalten.")
         result = await manager.command(f"input keyevent {REMOTE_KEYS[kind][0]} && echo SENT")
