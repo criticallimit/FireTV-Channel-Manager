@@ -13,7 +13,7 @@ from .guide_sync import prepare, stage, export_paths, read_verified, compare_exp
 from .controls import REMOTE_KEYS, press_remote_key
 from .operations import run_operation
 from .transport import DirectADB
-from .turnstile import send_command, wake_via_dial
+from .turnstile import send_command
 from .usb import cleanup_after_verified_sync, usb_action, format_usb_report
 from .broadcast_plan import save_broadcast_preview, plan_broadcast_restore
 from .broadcast_experimental import run_experimental
@@ -135,24 +135,6 @@ class Manager:
     async def remote_https(self, kind):
         entry = self.hass.config_entries.async_get_entry(self.entry_id)
         return await send_command(self.hass, entry, kind)
-
-    async def set_remote_power(self, expected):
-        """Prefer the paired remote interface for explicit switch presses only."""
-        entry = self.hass.config_entries.async_get_entry(self.entry_id)
-        if expected == "on":
-            if await wake_via_dial(self.hass, entry):
-                try:
-                    await self.wait_power("on", timeout=10)
-                    return
-                except HomeAssistantError:
-                    if self.cancel:
-                        raise
-                    # Explicit wake is idempotent; keep the proven WOL/ADB fallback.
-        elif expected == "off":
-            if await self.remote_https("sleep"):
-                await self.wait_power("off", timeout=30, cancellable=False)
-                return
-        await self.set_power(expected)
 
     async def with_power(self, operation, restore=True):
         initial = await self.power_state()

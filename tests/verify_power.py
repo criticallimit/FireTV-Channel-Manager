@@ -70,6 +70,17 @@ async def main():
     await switch.async_turn_on()
     assert switch._attr_is_on is True
     manager.set_power.assert_awaited_once_with("on")
+    # Explicit power must always use the known stable WOL/ADB path.
+    manager.set_remote_power = AsyncMock(side_effect=AssertionError("HTTP power route used"))
+    manager.power_state.return_value = "off"
+    await switch.async_turn_off()
+    assert switch._attr_is_on is False
+    manager.set_power.assert_awaited_with("off")
+    manager.power_state.return_value = "on"
+    await switch.async_turn_on()
+    assert switch._attr_is_on is True
+    manager.set_power.assert_awaited_with("on")
+    manager.set_remote_power.assert_not_awaited()
     await switch.async_will_remove_from_hass()
     publish_power(manager, "off")
     assert switch._attr_is_on is True
