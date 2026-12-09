@@ -205,6 +205,22 @@ jobs:
           if ! gh release view "v$version" --json assets --jq '.assets[].name' | grep -Fxq firetv_channel_manager.zip; then
             gh release create "v$version" firetv_channel_manager.zip --target "$GITHUB_SHA" --title "$version" --prerelease --notes "Small bugfixes"
           fi
-          # Keep previous releases and tags as immutable regression references.
+          # Keep the two newest published beta releases visible in HACS.
+          # Preserve their Git tags and source history even after removing a release.
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/beta-releases.json"
+          python - "$RUNNER_TEMP/beta-releases.json" "v$version" > "$RUNNER_TEMP/obsolete-beta-tags.txt" <<'PY'
+          import json, re, sys
+          releases = [item for page in json.load(open(sys.argv[1])) for item in page]
+          def beta_key(item):
+              match = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)-beta\.(\d+)", item["tag_name"])
+              return tuple(map(int, match.groups())) if match and item["prerelease"] and not item["draft"] else None
+          betas = sorted((item for item in releases if beta_key(item) is not None), key=beta_key, reverse=True)
+          assert any(item["tag_name"] == sys.argv[2] and any(a["name"] == "firetv_channel_manager.zip" and a["state"] == "uploaded" for a in item["assets"]) for item in betas[:2])
+          for item in betas[2:]:
+              print(item["tag_name"])
+          PY
+          while IFS= read -r tag; do
+            gh release delete "$tag" --yes
+          done < "$RUNNER_TEMP/obsolete-beta-tags.txt"
         env:
           GH_TOKEN: ${{ github.token }}
