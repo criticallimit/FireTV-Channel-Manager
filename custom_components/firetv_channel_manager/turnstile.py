@@ -1,4 +1,4 @@
-"""Opt-in local PIN pairing, HTTPS remote commands and status inspection."""
+"""Opt-in local PIN pairing and HTTPS remote commands."""
 import asyncio
 import hashlib
 import ipaddress
@@ -14,7 +14,6 @@ OPTION = "turnstile_pairing"
 API_KEY = "0987654321"
 DISPLAY = "/v1/FireTV/pin/display"
 VERIFY = "/v1/FireTV/pin/verify"
-READ_ROUTES = ("/v1/FireTV/status", "/v1/FireTV/properties")
 COMMANDS = frozenset(("volume_up", "volume_down", "mute", "sleep"))
 COMMAND_PATHS = frozenset("/v1/FireTV?action=" + action for action in COMMANDS)
 
@@ -61,7 +60,7 @@ async def request(hass, host, fingerprint, method, path, *, token=None, body=Non
     host = local_host(host)
     if not re.fullmatch(r"[a-f0-9]{64}", fingerprint or ""):
         raise HomeAssistantError("Invalid TV TLS fingerprint.")
-    if (method, path) not in {("POST", DISPLAY), ("POST", VERIFY)} | {("POST", p) for p in COMMAND_PATHS} | {("GET", p) for p in READ_ROUTES}:
+    if (method, path) not in {("POST", DISPLAY), ("POST", VERIFY)} | {("POST", p) for p in COMMAND_PATHS}:
         raise HomeAssistantError("Unsupported Turnstile request.")
     headers = {"X-Api-Key": API_KEY, "Accept": "application/json", "Content-Type": "application/json; charset=utf-8"}
     if token is not None:
@@ -120,36 +119,6 @@ async def finish_pairing(hass, host, fingerprint, pin):
     if not 200 <= status < 300 or not isinstance(token, str) or not re.fullmatch(r"[!-~]{1,512}", token):
         raise HomeAssistantError("PIN verification rejected.")
     return {"host": local_host(host), "fingerprint": fingerprint, "token": token}
-
-
-def redact(value, token):
-    if isinstance(value, dict):
-        return {key: ("[redacted]" if any(word in re.sub(r"[^a-z]", "", key.lower()) for word in
-                    ("token", "apikey", "password", "secret", "authorization", "cookie", "serial", "dsn", "deviceid", "account", "macaddress"))
-                    else redact(child, token)) for key, child in value.items()}
-    if isinstance(value, list):
-        return [redact(child, token) for child in value]
-    if isinstance(value, str):
-        return value.replace(token, "[redacted]") if token and token in value else value
-    return value
-
-
-async def inspect(hass, entry):
-    pairing = entry.options.get(OPTION) or {}
-    host = local_host(entry.data.get("host"))
-    token, fingerprint = pairing.get("token"), pairing.get("fingerprint")
-    if pairing.get("host") != host or not isinstance(token, str) or not token:
-        raise HomeAssistantError("Zuerst Turnstile in den Integrationsoptionen koppeln.")
-    report = {}
-    for route in READ_ROUTES:
-        try:
-            status, payload = await request(hass, host, fingerprint, "GET", route, token=token)
-            report[route] = {"http_status": status, "response": redact(payload, token)}
-            if status in (401, 403):
-                report[route]["hint"] = "Kopplung/Autorisierung prüfen."
-        except HomeAssistantError as exc:
-            report[route] = {"error": str(exc)}
-    return report
 
 
 def configured_pairing(entry):

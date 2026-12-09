@@ -1,4 +1,4 @@
-"""Check exact request contract and credential redaction without a physical TV."""
+"""Check exact pairing and command contracts without a physical TV."""
 import asyncio
 import sys
 import types
@@ -30,10 +30,6 @@ async def main():
     pairing = await rest.finish_pairing(None, "192.168.1.2", "a"*64, "0123")
     assert calls == [("POST", rest.VERIFY, {"body": {"pin": "0123"}})]
     entry = types.SimpleNamespace(data={"host": "192.168.1.2"}, options={rest.OPTION: pairing})
-    report = await rest.inspect(None, entry)
-    assert [c[1] for c in calls[1:]] == list(rest.READ_ROUTES)
-    assert all(c[0] == "GET" and c[2]["token"] == "test-token" for c in calls[1:])
-    assert "test-token" not in repr(report)
     for pin in ("123", "12345", "abcd"):
         try: await rest.finish_pairing(None, "192.168.1.2", "a"*64, pin)
         except RuntimeError: pass
@@ -63,9 +59,14 @@ async def main():
     rest.request = not_sent
     assert not await rest.send_command(None, entry, "sleep")
     rest.request = original
-    try: await rest.request(None, "192.168.1.2", "a"*64, "POST", "/other")
-    except RuntimeError: pass
-    else: raise AssertionError("unapproved request")
+    for method, route in (("POST", "/other"), ("GET", "/v1/FireTV/status"),
+                          ("GET", "/v1/FireTV/properties"), ("GET", rest.VERIFY)):
+        try: await rest.request(None, "192.168.1.2", "a"*64, method, route)
+        except RuntimeError as exc:
+            assert "Unsupported Turnstile request" in str(exc)
+        else: raise AssertionError("unapproved request")
+    assert not hasattr(rest, "inspect")
+    assert not hasattr(rest, "READ_ROUTES")
     from fcm_rest_test.controls import press_remote_key
     manager = types.SimpleNamespace(lock=asyncio.Lock(), remote_https=AsyncMock(return_value=True),
         command=AsyncMock(return_value="SENT"), power_state=AsyncMock(return_value="on"))
