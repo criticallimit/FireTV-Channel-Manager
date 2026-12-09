@@ -16,7 +16,8 @@ DISPLAY = "/v1/FireTV/pin/display"
 VERIFY = "/v1/FireTV/pin/verify"
 KEYBOARD = "/v1/FireTV/keyboard"
 READ_ROUTES = ("/v1/FireTV/status", "/v1/FireTV/properties")
-COMMANDS = frozenset(("volume_up", "volume_down", "mute", "sleep"))
+REMOTE_ACTIONS = frozenset(("volume_up", "volume_down", "mute", "dpad_up", "dpad_down"))
+COMMANDS = REMOTE_ACTIONS | {"sleep"}
 COMMAND_PATHS = frozenset("/v1/FireTV?action=" + action for action in COMMANDS)
 
 
@@ -194,6 +195,17 @@ async def send_command(hass, entry, action):
             "Bad arguments supplied", "Unsupported action", "UnsupportedAction"):
         return False
     raise HomeAssistantError(f"HTTPS-Steuerbefehl nicht bestätigt (HTTP {status}); keine doppelte Ausführung.")
+
+
+async def send_paired_key(hass, entry, action):
+    """Use HTTPS only for paired remote keys; ADB remains for unpaired devices."""
+    if action not in REMOTE_ACTIONS:
+        raise HomeAssistantError("Unbekannte HTTPS-Fernbedienungstaste.")
+    if configured_pairing(entry) is None:
+        return False
+    if not await send_command(hass, entry, action):
+        raise HomeAssistantError("HTTPS-Fernbedienungsbefehl abgelehnt oder nicht erreichbar. Kein ADB-Ersatzbefehl gesendet.")
+    return True
 
 
 async def wake_via_dial(hass, entry):

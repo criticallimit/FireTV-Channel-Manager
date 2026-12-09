@@ -47,6 +47,11 @@ async def main():
     assert calls == [("POST", "/v1/FireTV?action=volume_up", {"token": "test-token"})]
     assert not await rest.send_command(None, entry, "channel_up")
     calls.clear()
+    for action in ("volume_up", "volume_down", "mute", "dpad_up", "dpad_down"):
+        assert await rest.send_paired_key(None, entry, action)
+    assert calls == [("POST", "/v1/FireTV?action=" + action, {"token": "test-token"})
+                     for action in ("volume_up", "volume_down", "mute", "dpad_up", "dpad_down")]
+    calls.clear()
     for number in (2, 12, 123, 1049):
         assert await rest.send_number(None, entry, number)
     assert calls == [("POST", rest.KEYBOARD, {"token": "test-token", "body": {"text": str(n)}})
@@ -72,6 +77,10 @@ async def main():
     rest.request = rejected
     assert not await rest.send_command(None, entry, "mute")
     assert not await rest.send_number(None, entry, 123)
+    try: await rest.send_paired_key(None, entry, "dpad_up")
+    except RuntimeError: pass
+    else: raise AssertionError("paired rejection silently falls back")
+    assert not await rest.send_paired_key(None, types.SimpleNamespace(options={}), "dpad_up")
     async def uncertain(*args, **kwargs):
         raise RuntimeError("timeout after send")
     rest.request = uncertain
@@ -89,9 +98,13 @@ async def main():
     from fcm_rest_test.controls import press_remote_key
     manager = types.SimpleNamespace(lock=asyncio.Lock(), remote_https=AsyncMock(return_value=True),
         command=AsyncMock(return_value="SENT"), power_state=AsyncMock(return_value="on"))
-    await press_remote_key(manager, "volume_up")
+    for key in ("volume_up", "volume_down", "mute", "channel_up", "channel_down"):
+        await press_remote_key(manager, key)
+    assert [call.args[0] for call in manager.remote_https.await_args_list] == [
+        "volume_up", "volume_down", "mute", "dpad_up", "dpad_down"]
     manager.command.assert_not_awaited()
     manager.power_state.assert_not_awaited()
+    # False now represents an unpaired device; a paired rejection raises.
     manager.remote_https.return_value = False
     await press_remote_key(manager, "mute")
     manager.command.assert_awaited_once_with("input keyevent 164 && echo SENT")

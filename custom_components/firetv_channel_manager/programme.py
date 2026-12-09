@@ -101,7 +101,7 @@ class CurrentProgrammeReader:
         if self.key == key and self.checked is not None:
             if self.result is None and tick - self.checked < 60:
                 return None
-            if (self.result is not None and tick - self.checked < 300
+            if (self.result is not None and tick - self.checked < 60
                     and datetime.fromisoformat(self.result["programme_start"]) <= now
                     < datetime.fromisoformat(self.result["programme_end"])):
                 return self.result

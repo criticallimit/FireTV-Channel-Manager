@@ -12,6 +12,12 @@ REMOTE_KEYS = {
     "live_tv": (170, "Live-TV", "mdi:television-classic"),
 }
 
+# The official Amazon app's CH double-button sends the same Up/Down
+# RemoteTapCommand values as its directional remote.
+HTTPS_KEYS = {"volume_up": "volume_up", "volume_down": "volume_down", "mute": "mute",
+              "channel_up": "dpad_up", "channel_down": "dpad_down"}
+
+
 def direct_remote_command(kind):
     """Match the existing power_state guard, then dispatch a single key."""
     if kind not in ("channel_up", "channel_down", "live_tv"):
@@ -29,8 +35,8 @@ async def press_remote_key(manager, kind):
         raise HomeAssistantError("Unbekannte Fernbedienungstaste.")
     async with control_access(manager):
         https = getattr(manager, "remote_https", None)
-        if kind in ("volume_up", "volume_down", "mute") and https is not None:
-            if await https(kind):
+        if kind in HTTPS_KEYS and https is not None:
+            if await https(HTTPS_KEYS[kind]):
                 return
         if kind in ("channel_up", "channel_down", "live_tv") and getattr(manager, "transport", None) is not None:
             result = await manager.command(direct_remote_command(kind))

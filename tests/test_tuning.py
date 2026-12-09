@@ -1039,3 +1039,20 @@ class RegionalProgrammeTests(unittest.TestCase):
         payload["country"]="at"
         payload["channels"]=[{"id":"ndr","name":"NDR","programs":[item]}]
         self.assertIsNone(select_programme(payload,"NDR FS NDS HD",now))
+
+
+class ProgrammeRefreshIntervalTests(unittest.IsolatedAsyncioTestCase):
+    async def test_original_sixty_second_refresh(self):
+        from datetime import datetime
+        from unittest.mock import AsyncMock, Mock, patch
+        from fcm_test.programme import CurrentProgrammeReader
+        services = types.SimpleNamespace(has_service=Mock(return_value=True),
+            async_call=AsyncMock(return_value=CurrentProgrammeTests().payload()))
+        reader = CurrentProgrammeReader(types.SimpleNamespace(services=services))
+        report = {"name":"VOX HD","status":"live_tv","reception":"satellite"}
+        now = datetime.fromisoformat("2026-12-08T19:05:00+01:00")
+        with patch("fcm_test.programme.monotonic", side_effect=[100, 159, 160]):
+            for count in (1, 1, 2):
+                result = await reader.read(report, now=now)
+                self.assertEqual(result["title"], "Das perfekte Dinner")
+                self.assertEqual(services.async_call.await_count, count)

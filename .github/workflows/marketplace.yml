@@ -2,7 +2,7 @@ name: Build 1.2.1 beta release
 on:
   workflow_dispatch:
   push:
-    branches: ['candidate/1.2.1-beta.12']
+    branches: ['candidate/1.2.1-beta.13']
     paths:
       - 'release-trigger.txt'
 concurrency:
@@ -27,7 +27,7 @@ jobs:
           python tests/verify_power.py
           python tests/verify_turnstile.py
           python tests/verify_remote_command.py
-          python -c 'import json; assert json.load(open("custom_components/firetv_channel_manager/manifest.json"))["version"] == "1.2.1-beta.12"'
+          python -c 'import json; assert json.load(open("custom_components/firetv_channel_manager/manifest.json"))["version"] == "1.2.1-beta.13"'
           python - <<'PY'
           import sys, types, runpy
           from collections import Counter
@@ -202,10 +202,10 @@ jobs:
           cd custom_components/firetv_channel_manager
           zip -r ../../firetv_channel_manager.zip . -x '*/__pycache__/*' '__pycache__/*' '*.apk'
       - run: |
-          if gh release view v1.2.1-beta.12 --json assets --jq '.assets[].name' | grep -Fxq firetv_channel_manager.zip; then
+          if gh release view v1.2.1-beta.13 --json assets --jq '.assets[].name' | grep -Fxq firetv_channel_manager.zip; then
             echo "Release already published"; exit 0
           fi
-          gh release create v1.2.1-beta.12 firetv_channel_manager.zip --target "$GITHUB_SHA" --title "1.2.1-beta.12" --prerelease --notes "Small bugfixes"
+          gh release create v1.2.1-beta.13 firetv_channel_manager.zip --target "$GITHUB_SHA" --title "1.2.1-beta.13" --prerelease --notes "Small bugfixes"
         env:
           GH_TOKEN: ${{ github.token }}
 
