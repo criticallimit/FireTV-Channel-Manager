@@ -58,7 +58,7 @@ class Manager:
         self.entry_id = entry.entry_id
         self.entity = entry.data.get("entity_id")
         self.host = entry.data.get("host")
-        self.transport = DirectADB(hass, self.host, entry.data.get("mac")) if self.host else None
+        self.transport = DirectADB(hass, self.host, entry.data.get("wake_mac") or entry.data.get("mac")) if self.host else None
         self.store = Store(hass, 1, DOMAIN + "." + entry.entry_id)
         self.lock = asyncio.Lock()
         self.notification_id = DOMAIN + "_" + entry.entry_id

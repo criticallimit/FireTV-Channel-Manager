@@ -2,7 +2,7 @@ import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.helpers import entity_registry
 from homeassistant.exceptions import HomeAssistantError
-from .transport import DirectADB, validated_host
+from .transport import DirectADB, validated_host, normalize_mac
 from .turnstile import OPTION, start_pairing, finish_pairing
 
 
@@ -26,11 +26,17 @@ class ConfigFlow(config_entries.ConfigFlow, domain="firetv_channel_manager"):
     async def _setup_ip(self, user_input, entry=None):
         errors = {}
         if user_input is not None:
+            manual = user_input.get("wake_mac", "").strip()
+            wake_mac = normalize_mac(manual) if manual else None
+            if manual and wake_mac is None:
+                errors["wake_mac"] = "invalid_mac"
             try:
                 host = validated_host(user_input["host"])
             except ValueError:
                 errors["host"] = "invalid_ip"
             else:
+                if errors:
+                    return self._show_ip_form(user_input, entry, errors)
                 others = [e for e in self._async_current_entries()
                           if entry is None or e.entry_id != entry.entry_id]
                 if any(self._entry_host(e) == host for e in others):
@@ -43,6 +49,10 @@ class ConfigFlow(config_entries.ConfigFlow, domain="firetv_channel_manager"):
                 finally:
                     await transport.close()
                 if not errors:
+                    info = dict(info)
+                    # Manual wake destination is separate from discovered device identity.
+                    if wake_mac:
+                        info["wake_mac"] = wake_mac
                     mac = info.get("mac")
                     if mac and any(e.data.get("mac") == mac for e in others):
                         return self.async_abort(reason="already_configured")
@@ -61,12 +71,18 @@ class ConfigFlow(config_entries.ConfigFlow, domain="firetv_channel_manager"):
                         await self.async_set_unique_id("mac:" + mac if mac else "ip:" + host)
                         self._abort_if_unique_id_configured()
                         return self.async_create_entry(title="Smart TV Manager for Amazon Fire TV", data=info)
+        return self._show_ip_form(user_input, entry, errors)
+
+    def _show_ip_form(self, user_input, entry, errors):
         default = (user_input or {}).get("host", "")
         if entry is not None and not default:
             default = self._entry_host(entry)
+        default_mac = ((user_input or {}).get("wake_mac", "") if user_input is not None
+                       else (entry.data.get("wake_mac") or entry.data.get("mac") or "") if entry else "")
         return self.async_show_form(
             step_id="reconfigure" if entry else "user",
-            data_schema=vol.Schema({vol.Required("host", default=default): str}),
+            data_schema=vol.Schema({vol.Required("host", default=default): str,
+                                    vol.Optional("wake_mac", default=default_mac): str}),
             errors=errors)
 
     async def async_step_user(self, user_input=None):

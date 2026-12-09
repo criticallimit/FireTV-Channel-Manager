@@ -83,10 +83,10 @@ class StandaloneTests(unittest.IsolatedAsyncioTestCase):
         inspect.signature(AdbDeviceTcpAsync.shell).bind(
             None, "echo OK", transport_timeout_s=5, read_timeout_s=35, timeout_s=40)
 
-    async def test_new_setup_has_only_ip(self):
+    async def test_new_setup_has_ip_and_optional_wake_mac(self):
         flow = self.flow()
         form = await flow.async_step_user()
-        self.assertEqual(list(form["data_schema"].schema)[0].schema, "host")
+        self.assertEqual([k.schema for k in form["data_schema"].schema], ["host", "wake_mac"])
         info = {"host": "192.168.1.20", "model": "Fire TV", "mac": "02:11:22:33:44:55"}
         with patch("fcm_standalone.config_flow.DirectADB") as adb:
             adb.return_value.discover = AsyncMock(return_value=info)
@@ -113,6 +113,33 @@ class StandaloneTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(bad["errors"]["base"], "different_device")
         duplicate = await flow.async_step_user({"host": "192.168.1.20"})
         self.assertEqual(duplicate["reason"], "already_configured")
+
+    async def test_manual_wake_mac_preserves_discovered_identity(self):
+        flow = self.flow()
+        info = {"host": "192.168.1.20", "model": "Fire TV", "mac": "02:11:22:33:44:55"}
+        with patch("fcm_standalone.config_flow.DirectADB") as adb:
+            adb.return_value.discover = AsyncMock(return_value=info)
+            adb.return_value.close = AsyncMock()
+            result = await flow.async_step_user({"host": info["host"], "wake_mac": "02:AA:BB:CC:DD:EE"})
+            self.assertEqual(result["data"]["wake_mac"], "02:aa:bb:cc:dd:ee")
+            self.assertEqual(result["data"]["mac"], info["mac"])
+            self.assertEqual(flow.unique_id, "mac:" + info["mac"])
+            self.assertNotIn("wake_mac", info)
+            old = types.SimpleNamespace(entry_id="preserved", data=result["data"])
+            flow.entries = [old]
+            form = await flow._setup_ip(None, old)
+            self.assertEqual(form["data_schema"]({})["wake_mac"], "02:aa:bb:cc:dd:ee")
+            reset = await flow._setup_ip({"host": info["host"], "wake_mac": ""}, old)
+            self.assertEqual(reset["entry_id"], "preserved")
+            self.assertNotIn("wake_mac", reset["data"])
+            self.assertEqual(reset["data"]["mac"], info["mac"])
+
+    async def test_invalid_manual_mac_does_not_connect(self):
+        flow = self.flow()
+        with patch("fcm_standalone.config_flow.DirectADB") as adb:
+            result = await flow.async_step_user({"host": "192.168.1.20", "wake_mac": "not a mac"})
+            self.assertEqual(result["errors"]["wake_mac"], "invalid_mac")
+            adb.assert_not_called()
 
     async def test_authorization_failure_does_not_create_entry(self):
         flow = self.flow()
