@@ -50,7 +50,7 @@ async def eventually(predicate, timeout=5):
 
 
 @asynccontextmanager
-async def session(*, standby=False):
+async def session(*, standby=False, epg_boundary=None):
     with TemporaryDirectory() as directory:
         hass = HomeAssistant(directory)
         entry = ConfigEntry(
@@ -75,10 +75,18 @@ async def session(*, standby=False):
             state.update(data)
         async def guide(call):
             calls.append(call.data["at"])
-            now = datetime.now(timezone.utc)
-            return {"channels":[{"id":"vox","name":"VOX","programs":[
-                {"title":"Test Sendung","start":(now-timedelta(hours=1)).isoformat(),
-                 "end":(now+timedelta(hours=1)).isoformat()}]}]}
+            now = datetime.fromisoformat(call.data["at"])
+            if epg_boundary is None:
+                programmes = [{"title":"Test Sendung","start":(now-timedelta(hours=1)).isoformat(),
+                               "end":(now+timedelta(hours=1)).isoformat()}]
+            else:
+                programmes = [
+                    {"title":"Erste Sendung","start":(epg_boundary-timedelta(hours=1)).isoformat(),
+                     "end":epg_boundary.isoformat()},
+                    {"title":"Zweite Sendung","start":epg_boundary.isoformat(),
+                     "end":(epg_boundary+timedelta(hours=1)).isoformat()},
+                ]
+            return {"channels":[{"id":"vox","name":"VOX","programs":programmes}]}
         hass.services.async_register("tv_guide", "get_guide", guide,
                                      supports_response=SupportsResponse.ONLY)
         manager = types.SimpleNamespace(lock=asyncio.Lock(), transport=transport,
@@ -179,6 +187,40 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
             await c.async_refresh()
             self.assertEqual(c.data.get("number"),3)
             self.assertEqual(c.update_interval.total_seconds(),15)
+
+    async def test_real_scheduled_standby_poll_detects_remote_wake(self):
+        # Accelerate only the policy constant, not Home Assistant's scheduling
+        # implementation. No manual refresh after the simulated remote wake.
+        with patch("fcm_ha_core.event_policy.STANDBY_FALLBACK", 1):
+            async with session(standby=True) as (hass, entry, tv, transport, c, changes, calls):
+                self.assertEqual(c.data["status"],"off")
+                self.assertEqual(c.update_interval.total_seconds(),1)
+                self.assertEqual(tv.snapshots,1)
+                tv.power = "Awake"
+                tv.t = 40
+                tv.history.append(native(5,"VOX HD"))
+                await eventually(lambda: c.data.get("number") == 8)
+                await eventually(lambda: c.event_policy.ready)
+                self.assertEqual(c.update_interval.total_seconds(),15)
+                self.assertGreaterEqual(tv.snapshots,2)
+
+    async def test_real_epg_boundary_does_not_query_tv(self):
+        boundary = datetime.now(timezone.utc) + timedelta(seconds=3)
+        async with session(epg_boundary=boundary) as (hass, entry, tv, transport, c, changes, calls):
+            await eventually(lambda: c.event_policy.ready and c.event_refresh.task is not None
+                             and c.event_refresh.task.done())
+            await tv.tune(2,"VOX HD")
+            await eventually(lambda: c.data.get("number") == 8)
+            await eventually(lambda: c.programme_schedule.current() is not None)
+            self.assertEqual(c.programme_schedule.current()["title"],"Erste Sendung")
+            self.assertEqual(c.programme_schedule.next_at,boundary)
+            await eventually(lambda: c.event_refresh.task.done())
+            snapshots = tv.snapshots
+            requests = c.programme_reader.requests
+            await eventually(lambda: (c.programme_schedule.current() or {}).get("title") == "Zweite Sendung", timeout=8)
+            self.assertEqual(tv.snapshots,snapshots)
+            self.assertEqual(c.programme_reader.requests,requests+1)
+            self.assertEqual(c.programme_schedule.timer_fires,1)
 
     async def test_stream_disconnect_restores_polling_without_replaying_control(self):
         async with session() as (hass, entry, tv, transport, c, changes, calls):
