@@ -197,13 +197,14 @@ class CatalogueFastPathTests(unittest.IsolatedAsyncioTestCase):
         data["guide_order"] = [{"id": "de:zdf", "name": "ZDF"}]
         manager.store = types.SimpleNamespace(async_load=AsyncMock(return_value=data))
         manager.lock = asyncio.Lock()
-        manager.command = AsyncMock()
-        manager.remote_number_https = AsyncMock(return_value=True)
+        manager.command = AsyncMock(return_value="SENT")
+        manager.remote_number_https = AsyncMock()
         result = await tune_channel(manager, "zdf")
-        self.assertEqual(result["number"], 2)
+        self.assertEqual(result, {"sent": True, "channel_id": "zdf", "number": 2, "name": "ZDF HD"})
         manager.hass.services.async_call.assert_not_awaited()
-        manager.command.assert_not_awaited()
-        manager.remote_number_https.assert_awaited_once_with(2)
+        from fcm_test.tuning import fast_tune_command
+        manager.command.assert_awaited_once_with(fast_tune_command(2))
+        manager.remote_number_https.assert_not_awaited()
 
 
 class BroadcastOverviewTests(unittest.IsolatedAsyncioTestCase):
@@ -1105,3 +1106,30 @@ class NativeProgrammeKeyTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(RuntimeError):
             await press_remote_key(manager, "channel_down")
         self.assertEqual(manager.command.await_count, 3)
+
+
+class GuideLogoAdbRestoreTests(unittest.IsolatedAsyncioTestCase):
+    async def test_exact_known_good_dispatch_and_error_paths(self):
+        from unittest.mock import AsyncMock
+        from fcm_test.tuning import tune_verified_adb, fast_tune_command
+        manager = types.SimpleNamespace(cancel=False,
+            command=AsyncMock(return_value="SENT"),
+            remote_number_https=AsyncMock())
+        result = await tune_verified_adb(manager, 123, "Test HD", "de:test")
+        self.assertEqual(result, {"sent": True, "channel_id": "de:test", "number": 123, "name": "Test HD"})
+        manager.command.assert_awaited_once_with(fast_tune_command(123))
+        self.assertIn("KEYCODE_1 && sleep 0.15 && input keyevent KEYCODE_2 && sleep 0.15 && input keyevent KEYCODE_3", fast_tune_command(123))
+        for response, message in (("TV_OFF", "Fernseher zuerst einschalten"),
+                                  ("NOT_LIVE_TV", "Bitte zuerst Live-TV öffnen"),
+                                  ("", "Senderbefehl konnte nicht gesendet werden")):
+            manager.command.reset_mock()
+            manager.command.return_value = response
+            with self.assertRaisesRegex(RuntimeError, message):
+                await tune_verified_adb(manager, 123, "Test HD", "de:test")
+            manager.command.assert_awaited_once()
+        manager.command.reset_mock()
+        manager.cancel = True
+        with self.assertRaisesRegex(RuntimeError, "Senderwahl abgebrochen"):
+            await tune_verified_adb(manager, 123, "Test HD", "de:test")
+        manager.command.assert_not_awaited()
+        manager.remote_number_https.assert_not_awaited()

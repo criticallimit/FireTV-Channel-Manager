@@ -144,7 +144,7 @@ async def tune_channel(manager, channel_id):
         data = await manager.store.async_load() or {}
         guide_channel = await guide_channel_for_tuning(manager, data, channel_id)
         number, name = resolve_channel(data, guide_channel)
-        return await tune_verified(manager, number, name, channel_id)
+        return await tune_verified_adb(manager, number, name, channel_id)
 
 
 async def tune_number(manager, number):
@@ -184,4 +184,19 @@ async def tune_verified(manager, number, name, channel_id):
     https = getattr(manager, "remote_number_https", None)
     if https is None or not await https(number):
         raise HomeAssistantError("HTTPS-Programmwahl nicht verfügbar. Kein ADB-Ersatzbefehl.")
+    return {"sent": True, "channel_id": channel_id, "number": number, "name": name}
+
+
+async def tune_verified_adb(manager, number, name, channel_id):
+    """Use a verified channel list; acknowledge key dispatch, not playback."""
+    if manager.cancel:
+        raise HomeAssistantError("Senderwahl abgebrochen.")
+    result = await manager.command(fast_tune_command(number))
+    lines = result.splitlines()
+    if "TV_OFF" in lines:
+        raise HomeAssistantError("Fernseher zuerst einschalten.")
+    if "NOT_LIVE_TV" in lines:
+        raise HomeAssistantError("Bitte zuerst Live-TV öffnen. Kein Tastendruck gesendet.")
+    if "SENT" not in lines:
+        raise HomeAssistantError("Senderbefehl konnte nicht gesendet werden.")
     return {"sent": True, "channel_id": channel_id, "number": number, "name": name}
