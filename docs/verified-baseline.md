@@ -1,0 +1,59 @@
+# Verified baseline and development rules
+
+## Device-verified reference: 1.2.1-beta.31 (2026-12-09)
+
+Immutable reference: tag `v1.2.1-beta.31`, commit `7c134a31feb89d15e7b6ff1f3316e610984aa6eb`.
+The user reported the following 19 checks successful on the Xiaomi Fire TV:
+1. Normal power toggle presentation.
+2. Correct off display.
+3. Power on through integration.
+4. Switch changes to on.
+5. Current station detected.
+6. Current programme number detected.
+7. Current EPG title detected.
+8. Power off through integration.
+9. Switch changes to off.
+10. HTTPS volume up.
+11. HTTPS volume down.
+12. HTTPS mute.
+13. Programme up.
+14. Programme down.
+15. Tune by TV Guide logo.
+16. Green active-station frame.
+17. Physical remote station change detected.
+18. Tune from Fire TV home screen.
+19. EPG title updates at programme change.
+
+These are user-reported device tests, not automated hardware tests. Sender list backup/restore and measured traffic were not part of this test series. Do not equate the CI result with device verification.
+
+## Non-negotiable development rules
+
+- Continue on the single active branch `candidate/1.2.1-beta.24`; do not create new branches for changes. Preserve historical refs as references only.
+- Keep stable release 1.2.0 and at most two published beta releases visible in HACS. Preserve Git tags when removing older release entries. Release notes: Small bugfixes.
+- Start from the last verified baseline, compare relevant older versions, consult primary documentation, prove the cause before altering behavior, and run all regression tests before publication. Report actual device evidence separately from fixtures and assumptions.
+- Do not modify the separate HA-TV-Guide project for changes to this integration.
+- Preserve standalone WOL using the same wakeonlan library as HA, UDP port 9 to the configured TV IP (unicast, not subnet broadcast). Manual MAC override remains separate from device identity.
+- Volume +/− and mute are HTTPS-only, including rejection and missing pairing; no ADB read or fallback for those requests.
+- Preserve current native channel selection, automatic Live TV launch, power switch presentation, and sender-list safety.
+- On this particular TV the user found ADB debugging had become disabled after a mains power interruption. Verify the device setting before changing the ADB implementation for connection-refused errors.
+
+## Traffic analysis of beta.31
+
+- sensor.py: a single DataUpdateCoordinator with interval 15 seconds shares a read among the three sensors. No separate periodic power poll.
+- playback.py CURRENT_COMMAND reads power, activity, tuner session, clock/PID and filters the latest 3000 log entries on-device, returning up to 80 matching lines. STARTUP_COMMAND scans retained log history on startup or recovery. Actual on-wire byte count is not measured.
+- At a nominal uninterrupted 15-second cadence: 240 snapshot attempts/hour, 5760/day. Real timing depends on command duration, listener state, and lock contention.
+- programme.py: the EPG cache normally expires after 60 seconds, and at the known programme end. It calls a HA-local TV Guide service, not an additional ADB command. Any upstream network activity by TV Guide is not established by this analysis.
+- Previous event experiments are preserved at commits 8601dc7649bf24f8aec83e135113de5ee020b91e, bbb47c3a233cac542edcf7acb898c88bbb5f996a, f33d13f3e7fa15deaa65c84838bab230123a4e1b and f53a5fa8acef72695c03fa7c925b2459c08b7154. The experimental bridge/stream was removed at 238763e611f78b7c51195c3e1f72715b7fdbfe2b. Do not blindly restore those changes. The previous evidence logic required corroborated tuner and lifecycle transitions before disabling polling. The final bridge-only streaming implementation did not use a competing second ADB transport.
+- Android supports filtered logcat streams but vendor logging coverage and stable shared-transport operation are not established for this device by documentation alone. HA supports push through its coordinator.
+
+## Ordered next work
+
+1. Establish measurements without changing the existing behavior: count snapshot calls, commands, response bytes (not equivalent to TCP wire bytes), failures, duration, and EPG requests; measure wake, remote channel changes and quiet periods. No persistent new poll or second ADB connection for diagnostics. No credentials in diagnostics.
+2. Isolate HA-local EPG scheduling from TV reads. Use known programme end, channel changes and bounded missing-data recovery. Guard stale results, clock changes, unload and concurrent updates; compare against verified beta.31.
+3. Trigger bounded follow-up after explicit channel control and wake, stop upon observed confirmation; retain regular fallback until real physical remote and lifecycle events are proven.
+4. Investigate event detection without a second permanent ADB connection or new TV APK. Verify command concurrency, filtered events, reconnect, remote sender changes, sleep/wake, and leave/enter Live TV. Keep fallback when coverage or connectivity is uncertain.
+5. Compare measured traffic and latency against baseline; repeat all 19 device tests and separately verify backup/restore before stable release.
+
+References: https://developer.android.com/tools/logcat ; https://contributors.home-assistant.io/core/integrations/fetching-data/ ; https://adb-shell.readthedocs.io/en/stable/adb_shell.adb_device_async.html
+
+This document records a development plan, not completed optimization. No runtime source or release changes are made by this documentation commit.
