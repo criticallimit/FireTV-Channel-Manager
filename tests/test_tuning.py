@@ -1366,3 +1366,5 @@ class StandbyWakeRecoveryTests(PlaybackReaderRecoveryTests):
         stale = fixture.native("1796749203.500", "VOX HD", 91)
         report = tracker.update(self.sections(stale, clock="1796749265"), wake_since=1796749205)
         self.assertIsNone(report["name"])
+        report = tracker.update(self.sections(stale, clock="1796749210"), wake_since=1796749205)
+        self.assertIsNone(report["name"])

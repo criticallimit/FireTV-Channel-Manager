@@ -275,7 +275,8 @@ class PlaybackTracker:
                 # only if they follow the last device-confirmed standby sample.
                 wake_history = (wake_since is not None and stamp >= wake_since
                                 and result is not None and "service_id" in result)
-                if age >= -1 and (age <= 30 or native_history or newer_in_same_session or wake_history) and (self.last_event is None or stamp > self.last_event) and (self.watermark is None or stamp > self.watermark):
+                after_standby = wake_since is None or stamp >= wake_since
+                if after_standby and age >= -1 and (age <= 30 or native_history or newer_in_same_session or wake_history) and (self.last_event is None or stamp > self.last_event) and (self.watermark is None or stamp > self.watermark):
                     self.last_event = stamp
                     self.last = result
                     if self.last is not None and native_history and age > 30:
