@@ -153,14 +153,71 @@ class FastTuningTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("KEYCODE_2", command)
         self.assertNotIn("logcat", command)
 
-    async def test_off_and_wrong_activity(self):
+    async def test_off_or_ambiguous_dispatch_never_opens_live_tv(self):
         from unittest.mock import AsyncMock
         from fcm_test.tuning import tune_verified
-        for response in ("TV_OFF", "NOT_LIVE_TV", ""):
+        for response in ("TV_OFF", ""):
             manager = types.SimpleNamespace(cancel=False, command=AsyncMock(return_value=response))
             with self.assertRaises(RuntimeError):
                 await tune_verified(manager, 2, "ZDF HD", "zdf")
             manager.command.assert_awaited_once()
+
+    async def test_home_screen_opens_live_tv_once_then_tunes(self):
+        from unittest.mock import AsyncMock, patch
+        from fcm_test.tuning import tune_verified, fast_tune_command, open_live_tv_command
+        manager = types.SimpleNamespace(cancel=False, command=AsyncMock(
+            side_effect=["NOT_LIVE_TV", "LIVE_TV_REQUESTED", "NOT_LIVE_TV", "SENT"]))
+        with patch("fcm_test.tuning.asyncio.sleep", new_callable=AsyncMock) as sleep:
+            result = await tune_verified(manager, 12, "WDR HD Duisburg", "wdr")
+        self.assertEqual(result["number"], 12)
+        self.assertEqual([c.args[0] for c in manager.command.await_args_list],
+            [fast_tune_command(12), open_live_tv_command(), fast_tune_command(12), fast_tune_command(12)])
+        self.assertIn("input keyevent 170", open_live_tv_command())
+        self.assertNotIn("KEYCODE_1", open_live_tv_command())
+        sleep.assert_awaited_once_with(0.5)
+
+    async def test_activation_failure_stops_without_digits(self):
+        from unittest.mock import AsyncMock
+        from fcm_test.tuning import tune_verified
+        for response in ("TV_OFF", "", "unexpected"):
+            manager = types.SimpleNamespace(cancel=False, command=AsyncMock(
+                side_effect=["NOT_LIVE_TV", response]))
+            with self.assertRaises(RuntimeError):
+                await tune_verified(manager, 2, "ZDF HD", "zdf")
+            self.assertEqual(manager.command.await_count, 2)
+
+    async def test_live_tv_never_ready_has_bounded_attempts(self):
+        from unittest.mock import AsyncMock, patch
+        from fcm_test.tuning import tune_verified
+        manager = types.SimpleNamespace(cancel=False, command=AsyncMock(
+            side_effect=["NOT_LIVE_TV", "LIVE_TV_REQUESTED"] + ["NOT_LIVE_TV"] * 10))
+        with patch("fcm_test.tuning.asyncio.sleep", new_callable=AsyncMock):
+            with self.assertRaisesRegex(RuntimeError, "Live-TV nicht bestätigt"):
+                await tune_verified(manager, 2, "ZDF HD", "zdf")
+        self.assertEqual(manager.command.await_count, 12)
+
+    async def test_uncertain_digit_dispatch_is_not_replayed(self):
+        from unittest.mock import AsyncMock
+        from fcm_test.tuning import tune_verified
+        manager = types.SimpleNamespace(cancel=False, command=AsyncMock(
+            side_effect=["NOT_LIVE_TV", "LIVE_TV_READY", RuntimeError("ADB disconnected")]))
+        with self.assertRaisesRegex(RuntimeError, "ADB disconnected"):
+            await tune_verified(manager, 2, "ZDF HD", "zdf")
+        self.assertEqual(manager.command.await_count, 3)
+
+    async def test_cancellation_after_activation_stops(self):
+        from unittest.mock import AsyncMock
+        from fcm_test.tuning import tune_verified
+        manager = types.SimpleNamespace(cancel=False)
+        async def command(cmd):
+            if "input keyevent 170" in cmd:
+                manager.cancel = True
+                return "LIVE_TV_REQUESTED"
+            return "NOT_LIVE_TV"
+        manager.command = AsyncMock(side_effect=command)
+        with self.assertRaisesRegex(RuntimeError, "abgebrochen"):
+            await tune_verified(manager, 2, "ZDF HD", "zdf")
+        self.assertEqual(manager.command.await_count, 2)
 
     def test_multiple_digits(self):
         from fcm_test.tuning import fast_tune_command

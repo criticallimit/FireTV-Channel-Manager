@@ -26,7 +26,7 @@ jobs:
           python tests/verify_usb.py
           python tests/verify_power.py
           python tests/verify_turnstile.py
-          python -c 'import json; assert json.load(open("custom_components/firetv_channel_manager/manifest.json"))["version"] == "1.2.1-beta.27"'
+          python -c 'import json; assert json.load(open("custom_components/firetv_channel_manager/manifest.json"))["version"] == "1.2.1-beta.28"'
           python - <<'PY'
           import sys, types, runpy
           from collections import Counter

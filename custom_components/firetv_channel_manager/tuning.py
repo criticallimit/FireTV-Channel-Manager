@@ -1,4 +1,5 @@
 """Tune via tested numeric remote input, using only verified export data."""
+import asyncio
 import base64
 import csv
 import hashlib
@@ -171,6 +172,16 @@ def fast_tune_command(number):
     )
 
 
+def open_live_tv_command():
+    """Open Live TV using the device-verified Android KEYCODE_TV (170)."""
+    return (
+        "if ! dumpsys power | grep -qE 'mWakefulness=(Awake|Dreaming)'; then echo TV_OFF; "
+        "elif dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' "
+        "| grep -qE 'com\\.amazon\\.tv\\.livetv/\\.TvChannelsPlayerActivity(Alias)?([[:space:]}]|$)'; "
+        "then echo LIVE_TV_READY; else input keyevent 170 && echo LIVE_TV_REQUESTED; fi"
+    )
+
+
 async def tune_verified(manager, number, name, channel_id):
     """Use a verified channel list; acknowledge key dispatch, not playback."""
     if manager.cancel:
@@ -180,7 +191,30 @@ async def tune_verified(manager, number, name, channel_id):
     if "TV_OFF" in lines:
         raise HomeAssistantError("Fernseher zuerst einschalten.")
     if "NOT_LIVE_TV" in lines:
-        raise HomeAssistantError("Bitte zuerst Live-TV öffnen. Kein Tastendruck gesendet.")
+        if manager.cancel:
+            raise HomeAssistantError("Senderwahl abgebrochen.")
+        # The first command explicitly confirmed that no digits were sent.
+        # Open Live TV once, then retry only while that same guard rejects digits.
+        opened = (await manager.command(open_live_tv_command())).splitlines()
+        if "TV_OFF" in opened:
+            raise HomeAssistantError("Fernseher zuerst einschalten.")
+        if not any(marker in opened for marker in ("LIVE_TV_READY", "LIVE_TV_REQUESTED")):
+            raise HomeAssistantError("Live-TV konnte nicht geöffnet werden.")
+        deadline = monotonic() + 10
+        for attempt in range(10):
+            if attempt:
+                await asyncio.sleep(0.5)
+            if manager.cancel:
+                raise HomeAssistantError("Senderwahl abgebrochen.")
+            if monotonic() >= deadline:
+                break
+            lines = (await manager.command(fast_tune_command(number))).splitlines()
+            if "TV_OFF" in lines:
+                raise HomeAssistantError("Fernseher zuerst einschalten.")
+            if "NOT_LIVE_TV" not in lines:
+                break
+        if "NOT_LIVE_TV" in lines:
+            raise HomeAssistantError("Live-TV nicht bestätigt. Keine Programmziffern gesendet.")
     if "SENT" not in lines:
         raise HomeAssistantError("Senderbefehl konnte nicht gesendet werden.")
     return {"sent": True, "channel_id": channel_id, "number": number, "name": name}
