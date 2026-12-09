@@ -76,3 +76,7 @@ Sender-list synchronization and restore temporarily suspend the native event str
 ## 1.2.3
 
 For previously confirmed standby on the direct ADB connection, use a compact power-and-clock probe instead of transferring the full playback shell script. Regular standby safety checks remain at 60 seconds; native event refreshes still use the full playback probe. An awake or invalid compact result immediately triggers the full probe, and transport failures retain the existing recovery path. In automated tests, the quiet standby outbound command shrank from 1124 to 164 UTF-8 bytes (85.4%); this is not a measurement of total network traffic. No adaptive 120-second standby interval is enabled. All 156 automated checks passed on the selected candidate, including the actual HA scheduler with a simulated TV. Physical device traffic and timing remain unverified.
+
+## 1.2.4
+
+Avoid redundant queued control-confirmation reads when an event-triggered snapshot has already confirmed the requested station. Recheck the latest request and its deadline before starting a queued confirmation. Later independent native events retain their own confirmation; missing native events still use the existing bounded control followup. No changes to key dispatch, standby safety interval, regular polling, EPG or maintenance. The overlap case used one snapshot instead of two in simulation, not a measured physical-TV traffic reduction. All 162 automated checks passed on the selected candidate, including 15 HA Core scenarios.
