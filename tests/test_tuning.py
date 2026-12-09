@@ -1394,6 +1394,30 @@ class ControlFollowupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((f.requests,f.reads,f.confirmed,f.expired),(1,1,1,0))
         f.close()
 
+    async def test_waiting_confirmation_can_be_satisfied_by_event(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from fcm_test.followup import ControlFollowup
+        report = {"status":"live_tv","name":"ZDF HD","number":2}
+        refresh = AsyncMock()
+        waiting, release = asyncio.Event(), asyncio.Event()
+        async def guarded(predicate):
+            waiting.set()
+            await release.wait()
+            if not predicate():
+                return False
+            await refresh()
+            return True
+        f = ControlFollowup(refresh=refresh,refresh_if=guarded,
+            observed=lambda:report,spawn=asyncio.create_task,sleep=AsyncMock())
+        f.request(kind="number",number=8,name="VOX HD")
+        await waiting.wait()
+        report.update(name="VOX HD",number=8)
+        release.set()
+        await f.task
+        self.assertEqual((f.requests,f.reads,f.confirmed,f.expired),(1,0,1,0))
+        refresh.assert_not_awaited()
+
     async def test_no_confirmation_is_bounded_and_never_resends(self):
         import asyncio
         from unittest.mock import AsyncMock

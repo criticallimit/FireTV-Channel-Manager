@@ -61,6 +61,7 @@ class PlaybackCoordinator(DataUpdateCoordinator):
         self.event_closed = False
         self.event_attach_task = None
         self.event_confirmation_task = None
+        self.event_control_lock = asyncio.Lock()
         self.event_refresh = EventRefresh(
             policy=self.event_policy, refresh=self._refresh_from_event,
             idle=self._wait_for_manager, spawn=lambda coro: entry.async_create_background_task(
@@ -73,6 +74,7 @@ class PlaybackCoordinator(DataUpdateCoordinator):
         self.manager.power_refresh = self.request_power_refresh
         self.control_followup = ControlFollowup(
             refresh=self.async_refresh,
+            refresh_if=self._refresh_control_if_needed,
             observed=lambda: self.manager.playback_report,
             spawn=lambda coro: entry.async_create_background_task(
                 hass, coro, name=f"{self.name}_control_followup"),
@@ -81,11 +83,22 @@ class PlaybackCoordinator(DataUpdateCoordinator):
         entry.async_on_unload(self.control_followup.close)
 
     async def _refresh_from_event(self):
-        self.event_confirmation_task = asyncio.current_task()
-        try:
+        async with self.event_control_lock:
+            self.event_confirmation_task = asyncio.current_task()
+            try:
+                await self.async_refresh()
+            finally:
+                self.event_confirmation_task = None
+
+    async def _refresh_control_if_needed(self, needs_read):
+        # Both event and control workers can queue a confirmation at once.
+        # Recheck after the event refresh finishes, not just before queuing.
+        # Never discard pending native events or cancel an active device read.
+        async with self.event_control_lock:
+            if self.event_closed or not needs_read():
+                return False
             await self.async_refresh()
-        finally:
-            self.event_confirmation_task = None
+            return True
 
     async def _wait_for_manager(self):
         async with self.manager.lock:

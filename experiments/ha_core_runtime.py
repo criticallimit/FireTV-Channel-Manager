@@ -389,6 +389,35 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(after["totals"]["shell_calls"]-before["totals"]["shell_calls"],1)
             self.assertEqual(c.update_interval.total_seconds(),15)
 
+    async def test_event_and_queued_control_confirmation_share_one_read(self):
+        async with session() as (hass,entry,tv,transport,c,changes,calls):
+            await eventually(lambda: c.event_policy.ready and c.event_refresh.task is not None
+                             and c.event_refresh.task.done())
+            before = tv.snapshots
+            tv.snapshot_started.clear()
+            tv.snapshot_gate = asyncio.Event()
+            c.control_followup.request(kind="number",number=8,name="VOX HD")
+            await tv.tune(1,"VOX HD")
+            await eventually(lambda: tv.snapshot_started.is_set())
+            # Event-driven shell read is in flight before the control
+            # worker's 0.5s delay elapses. Let the second worker queue.
+            await asyncio.sleep(.65)
+            self.assertTrue(c.event_control_lock.locked())
+            self.assertEqual(tv.snapshots,before+1)
+            tv.snapshot_gate.set()
+            await eventually(lambda: c.data.get("number")==8)
+            await eventually(lambda: c.control_followup.task.done()
+                             and c.event_refresh.task.done())
+            self.assertEqual(tv.snapshots,before+1)
+            self.assertEqual(c.control_followup.reads,0)
+            self.assertEqual(c.control_followup.confirmed,1)
+            # Later independent native event must still be confirmed.
+            tv.snapshot_gate = None
+            await tv.tune(2,"RTL HD")
+            await eventually(lambda: c.data.get("number")==3)
+            self.assertEqual(tv.snapshots,before+2)
+            self.assertEqual(tv.keys,0)
+
     async def test_real_epg_boundary_does_not_query_tv(self):
         boundary = datetime.now(timezone.utc) + timedelta(seconds=3)
         async with session(epg_boundary=boundary) as (hass, entry, tv, transport, c, changes, calls):

@@ -29,8 +29,10 @@ def confirmed(report, *, kind, number, name, before):
 
 
 class ControlFollowup:
-    def __init__(self, *, refresh, observed, spawn, sleep=asyncio.sleep, clock=monotonic):
+    def __init__(self, *, refresh, observed, spawn, sleep=asyncio.sleep, clock=monotonic,
+                 refresh_if=None):
         self.refresh = refresh
+        self.refresh_if = refresh_if
         self.observed = observed
         self.spawn = spawn
         self.sleep = sleep
@@ -76,12 +78,24 @@ class ControlFollowup:
                 if confirmed(self.observed(), kind=kind, number=number, name=name, before=before):
                     self.confirmed += 1
                     break
-                self.reads += 1
-                await self.refresh()
+                def needs_read():
+                    return (not self.closed and generation == self.generation
+                            and self.clock() - start < DEADLINE_SECONDS
+                            and not confirmed(self.observed(), kind=kind, number=number,
+                                              name=name, before=before))
+
+                if self.refresh_if is None:
+                    self.reads += 1
+                    await self.refresh()
+                elif await self.refresh_if(needs_read):
+                    self.reads += 1
                 if self.closed or generation != self.generation:
                     break
                 if confirmed(self.observed(), kind=kind, number=number, name=name, before=before):
                     self.confirmed += 1
+                    break
+                if self.clock() - start >= DEADLINE_SECONDS:
+                    self.expired += 1
                     break
             else:
                 self.expired += 1
