@@ -81,7 +81,7 @@ async def session(split=False):
     device = AdbDeviceTcpAsync("127.0.0.1", server.sockets[0].getsockname()[1],
                                default_transport_timeout_s=3, banner="research")
     if split:
-        device._io_manager = SplitWriteExperiment(device._transport)
+        device._io_manager = SplitWriteExperiment(device._io_manager._transport)
     assert await device.connect(rsa_keys=[], transport_timeout_s=3, read_timeout_s=3)
     stream = device.streaming_shell("events", transport_timeout_s=3,
                                     read_timeout_s=3, decode=False)
