@@ -13,7 +13,7 @@ from .guide_sync import prepare, stage, export_paths, read_verified, compare_exp
 from .controls import REMOTE_KEYS, press_remote_key
 from .operations import run_operation
 from .transport import DirectADB
-from .turnstile import send_command, wake_via_dial, configured_pairing, send_number
+from .turnstile import send_command, wake_via_dial, configured_pairing
 from .usb import cleanup_after_verified_sync, usb_action, format_usb_report
 from .broadcast_plan import save_broadcast_preview, plan_broadcast_restore
 from .broadcast_experimental import run_experimental
@@ -136,23 +136,6 @@ class Manager:
         entry = self.hass.config_entries.async_get_entry(self.entry_id)
         return await send_command(self.hass, entry, kind,
                                   reconnect=getattr(self, "observed_power", None) == "on")
-
-    async def remote_number_https(self, number):
-        entry = self.hass.config_entries.async_get_entry(self.entry_id)
-        if self.transport is None or configured_pairing(entry) is None:
-            raise HomeAssistantError("HTTPS-Kopplung für Programmwahl fehlt.")
-        # Do not type a programme number into another app or when TV is off.
-        # This is the existing live-TV guard, not an additional periodic query.
-        from .tuning import live_tv_guard
-        result = await self.command(live_tv_guard() + "echo LIVE_OK; fi")
-        lines = result.splitlines()
-        if "TV_OFF" in lines:
-            raise HomeAssistantError("Fernseher zuerst einschalten.")
-        if "NOT_LIVE_TV" in lines:
-            raise HomeAssistantError("Bitte zuerst Live-TV öffnen. Kein Tastendruck gesendet.")
-        if "LIVE_OK" not in lines:
-            raise HomeAssistantError("Live-TV-Zustand nicht bestätigt.")
-        return await send_number(self.hass, entry, number, reconnect=True)
 
     async def set_remote_power(self, expected):
         """Explicit switch: HTTP/DIAL wake, HTTPS sleep; ADB read-only verification."""

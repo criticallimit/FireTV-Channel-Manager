@@ -115,17 +115,13 @@ async def main():
     await must_fail(rest.send_command(None,entry,"dpad_up"),"Loslassen HTTP 500")
     assert calls == ["keyDown","keyUp"]
     from fcm_rest_test.controls import press_remote_key
-    from fcm_rest_test.tuning import tune_verified
     mgr=types.SimpleNamespace(lock=asyncio.Lock(), cancel=False, remote_https=AsyncMock(return_value=True),
-        remote_number_https=AsyncMock(return_value=True), command=AsyncMock(), power_state=AsyncMock())
+        command=AsyncMock(), power_state=AsyncMock())
     for key in ("volume_up","volume_down","mute"):
         await press_remote_key(mgr,key)
-    await tune_verified(mgr,123,"Test",None)
     mgr.remote_https.return_value=False
-    mgr.remote_number_https.return_value=False
     for key in ("volume_up","volume_down","mute"):
         await must_fail(press_remote_key(mgr,key),"Kein ADB")
-    await must_fail(tune_verified(mgr,123,"Test",None),"Kein ADB")
     mgr.command.assert_not_awaited()
     mgr.power_state.assert_not_awaited()
     rest.request=original

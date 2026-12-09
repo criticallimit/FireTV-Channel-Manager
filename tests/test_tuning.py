@@ -135,22 +135,24 @@ class RemoteControlTests(unittest.IsolatedAsyncioTestCase):
 class FastTuningTests(unittest.IsolatedAsyncioTestCase):
     async def test_dispatch_in_one_call_without_confirmation(self):
         from unittest.mock import AsyncMock
-        from fcm_test.tuning import tune_verified
-        manager = types.SimpleNamespace(cancel=False, command=AsyncMock(), remote_number_https=AsyncMock(return_value=True))
+        from fcm_test.tuning import tune_verified, fast_tune_command
+        manager = types.SimpleNamespace(cancel=False, command=AsyncMock(return_value="SENT"),
+                                        remote_number_https=AsyncMock())
         result = await tune_verified(manager, 2, "ZDF HD", "zdf")
         self.assertEqual(result, {"sent": True, "channel_id": "zdf", "number": 2, "name": "ZDF HD"})
-        manager.remote_number_https.assert_awaited_once_with(2)
-        manager.command.assert_not_awaited()
+        manager.command.assert_awaited_once_with(fast_tune_command(2))
+        manager.remote_number_https.assert_not_awaited()
 
     async def test_off_and_wrong_activity(self):
         from unittest.mock import AsyncMock
         from fcm_test.tuning import tune_verified
-        for response in ("TV_OFF", "NOT_LIVE_TV", "HTTP 403"):
-            manager = types.SimpleNamespace(cancel=False, command=AsyncMock(),
-                remote_number_https=AsyncMock(side_effect=RuntimeError(response)))
+        for response in ("TV_OFF", "NOT_LIVE_TV", ""):
+            manager = types.SimpleNamespace(cancel=False, command=AsyncMock(return_value=response),
+                                            remote_number_https=AsyncMock())
             with self.assertRaises(RuntimeError):
                 await tune_verified(manager, 2, "ZDF HD", "zdf")
-            manager.command.assert_not_awaited()
+            manager.command.assert_awaited_once()
+            manager.remote_number_https.assert_not_awaited()
 
     def test_multiple_digits(self):
         from fcm_test.tuning import fast_tune_command
@@ -514,7 +516,7 @@ class ProgrammeNumberTests(unittest.IsolatedAsyncioTestCase):
                 "actual_base64": base64.b64encode(raw).decode()}}
             manager = types.SimpleNamespace(lock=asyncio.Lock(), cancel=False,
                 store=types.SimpleNamespace(async_load=AsyncMock(return_value=data)),
-                command=AsyncMock(), remote_number_https=AsyncMock(return_value=True))
+                command=AsyncMock(return_value="SENT"), remote_number_https=AsyncMock())
             entity = ProgrammeNumber(types.SimpleNamespace(entry_id="test"), manager)
             await entity.refresh(write=False)
             self.assertIsNone(entity._attr_native_value)
@@ -530,26 +532,28 @@ class ProgrammeNumberTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(entity._attr_native_value, 1049)
             manager.command.assert_not_awaited()
             await entity.async_set_native_value(6.0)
+            from fcm_test.tuning import fast_tune_command
+            manager.command.assert_awaited_once_with(fast_tune_command(6))
             self.assertEqual(entity._attr_native_value, 1049)
-            manager.remote_number_https.assert_awaited_once_with(6)
-            manager.command.assert_not_awaited()
+            manager.remote_number_https.assert_not_awaited()
+            manager.command.assert_awaited_once()
             entity.apply_playback({"status": "live_tv", "number": 6})
             self.assertEqual(entity._attr_native_value, 6)
-            manager.remote_number_https.assert_awaited_once_with(6)
-            manager.command.assert_not_awaited()
+            manager.remote_number_https.assert_not_awaited()
+            manager.command.assert_awaited_once()
             entity.apply_playback({"status": "off"})
             self.assertIsNone(entity._attr_native_value)
             for invalid in (7, 6.5, 0, float("nan"), True):
                 with self.assertRaises(RuntimeError):
                     await entity.async_set_native_value(invalid)
-            manager.remote_number_https.assert_awaited_once_with(6)
-            manager.command.assert_not_awaited()
+            manager.remote_number_https.assert_not_awaited()
+            manager.command.assert_awaited_once()
             manager.store.async_load.return_value = {}
             await entity.refresh()
             self.assertFalse(entity._attr_available)
             self.assertIsNone(entity._attr_native_value)
-            manager.remote_number_https.assert_awaited_once_with(6)
-            manager.command.assert_not_awaited()
+            manager.remote_number_https.assert_not_awaited()
+            manager.command.assert_awaited_once()
             await entity.async_will_remove_from_hass()
             self.assertIsNone(manager.programme_refresh)
             self.assertIsNone(manager.programme_observed)
@@ -1111,11 +1115,11 @@ class NativeProgrammeKeyTests(unittest.IsolatedAsyncioTestCase):
 class GuideLogoAdbRestoreTests(unittest.IsolatedAsyncioTestCase):
     async def test_exact_known_good_dispatch_and_error_paths(self):
         from unittest.mock import AsyncMock
-        from fcm_test.tuning import tune_verified_adb, fast_tune_command
+        from fcm_test.tuning import tune_verified, fast_tune_command
         manager = types.SimpleNamespace(cancel=False,
             command=AsyncMock(return_value="SENT"),
             remote_number_https=AsyncMock())
-        result = await tune_verified_adb(manager, 123, "Test HD", "de:test")
+        result = await tune_verified(manager, 123, "Test HD", "de:test")
         self.assertEqual(result, {"sent": True, "channel_id": "de:test", "number": 123, "name": "Test HD"})
         manager.command.assert_awaited_once_with(fast_tune_command(123))
         self.assertIn("KEYCODE_1 && sleep 0.15 && input keyevent KEYCODE_2 && sleep 0.15 && input keyevent KEYCODE_3", fast_tune_command(123))
@@ -1125,11 +1129,11 @@ class GuideLogoAdbRestoreTests(unittest.IsolatedAsyncioTestCase):
             manager.command.reset_mock()
             manager.command.return_value = response
             with self.assertRaisesRegex(RuntimeError, message):
-                await tune_verified_adb(manager, 123, "Test HD", "de:test")
+                await tune_verified(manager, 123, "Test HD", "de:test")
             manager.command.assert_awaited_once()
         manager.command.reset_mock()
         manager.cancel = True
         with self.assertRaisesRegex(RuntimeError, "Senderwahl abgebrochen"):
-            await tune_verified_adb(manager, 123, "Test HD", "de:test")
+            await tune_verified(manager, 123, "Test HD", "de:test")
         manager.command.assert_not_awaited()
         manager.remote_number_https.assert_not_awaited()
