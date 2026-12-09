@@ -113,6 +113,53 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(transport.event_stream)
             self.assertEqual(tv.connections, 2)
 
+    async def test_control_failure_discards_stream_without_replay(self):
+        async with session() as (tv, transport, attach, ready, lost, lines):
+            await snapshot(transport)
+            await attach()
+            await asyncio.wait_for(ready.wait(), 2)
+            stream = transport.event_stream
+            tv.disconnect_on_key = True
+            with self.assertRaises(RuntimeError):
+                await asyncio.wait_for(transport.command(
+                    "input keyevent 166 && echo SENT"), 2)
+            self.assertEqual(tv.keys, 1)
+            self.assertEqual(transport.event_failures, 1)
+            self.assertTrue(lost.is_set())
+            self.assertTrue(stream.task.done())
+            self.assertIsNone(transport.device)
+            self.assertIsNone(transport.event_stream)
+            tv.disconnect_on_key = False
+            await snapshot(transport)
+            self.assertFalse(transport.event_capable)
+            self.assertEqual(tv.keys, 1)
+            self.assertEqual(tv.connections, 2)
+            self.assertEqual(await asyncio.wait_for(
+                transport.command("input keyevent 166 && echo SENT"), 2), "SENT\n")
+            self.assertEqual(tv.keys, 2)
+
+    async def test_cancelled_control_releases_idle_stream_without_replay(self):
+        async with session() as (tv, transport, attach, ready, lost, lines):
+            await snapshot(transport)
+            await attach()
+            await asyncio.wait_for(ready.wait(), 2)
+            stream = transport.event_stream
+            tv.stall_on_key = True
+            task = asyncio.create_task(transport.command("input keyevent 166 && echo SENT"))
+            await asyncio.wait_for(tv.key_started.wait(), 2)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await asyncio.wait_for(task, 2)
+            self.assertTrue(stream.task.done())
+            self.assertIsNone(transport.device)
+            self.assertIsNone(transport.event_stream)
+            self.assertEqual(tv.keys, 1)
+            self.assertEqual(transport.event_failures, 1)
+            await snapshot(transport)
+            self.assertEqual(tv.keys, 1)
+            self.assertFalse(transport.event_capable)
+            self.assertEqual(tv.connections, 2)
+
     async def test_event_worker_coalesces_and_retains_events_during_read(self):
         policy = EventPolicy()
         entered, finish = asyncio.Event(), asyncio.Event()

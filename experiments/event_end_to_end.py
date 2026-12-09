@@ -49,6 +49,9 @@ class Television(Peer):
         self.stream_command = STREAM
         self.stream_marker = b"READY\n"
         self.suppress_stream_marker = False
+        self.disconnect_on_key = False
+        self.stall_on_key = False
+        self.key_started = asyncio.Event()
 
     def snapshot(self):
         data = sections(self.t, "\n".join(self.history), self.power, self.live)
@@ -71,6 +74,9 @@ class Television(Peer):
     async def run(self, reader, writer):
         self.connections += 1
         self.writer = writer
+        # ADB stream IDs belong to one physical connection. The next
+        # connection may legitimately allocate the same logical IDs.
+        self.event_ids = None
         try:
             cmd, version, _, _ = await read_packet(reader)
             assert cmd == b"CNXN"
@@ -95,7 +101,11 @@ class Television(Peer):
                         await self.send(b"WRTE", remote, local, payload)
                     elif command == "shell:input keyevent 166 && echo SENT":
                         self.keys += 1
-                        await self.send(b"WRTE", remote, local, b"SENT\n")
+                        self.key_started.set()
+                        if self.disconnect_on_key:
+                            return
+                        if not self.stall_on_key:
+                            await self.send(b"WRTE", remote, local, b"SENT\n")
                     else:
                         raise AssertionError("Unexpected shell service")
                 elif cmd == b"OKAY":

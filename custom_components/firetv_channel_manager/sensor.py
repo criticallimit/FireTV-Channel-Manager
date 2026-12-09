@@ -109,6 +109,16 @@ class PlaybackCoordinator(DataUpdateCoordinator):
         else:
             self.event_refresh.request()
 
+    async def _attach_events_when_idle(self):
+        # An upgrade can replace the TCP socket. Do not do that between
+        # steps of a multi-command tune or sender-list maintenance operation.
+        async with self.manager.lock:
+            if self.event_closed or getattr(self.manager, "playback_report", {}).get("status") not in (
+                    "live_tv", "unknown_channel", "not_live_tv", "not_broadcast"):
+                return
+            await self.manager.transport.start_events(
+                self._event_ready, self._event_line, self._event_lost)
+
     def _ensure_events(self, report):
         transport = self.manager.transport
         if (self.event_closed or transport is None or report.get("status") not in
@@ -116,7 +126,7 @@ class PlaybackCoordinator(DataUpdateCoordinator):
             return
         if self.event_attach_task is None or self.event_attach_task.done():
             self.event_attach_task = self.config_entry.async_create_background_task(
-                self.hass, transport.start_events(self._event_ready, self._event_line, self._event_lost),
+                self.hass, self._attach_events_when_idle(),
                 name=f"{self.name}_event_attach")
 
     def _schedule_programme(self, when, fire):
