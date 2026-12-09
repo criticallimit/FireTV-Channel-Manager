@@ -1288,3 +1288,48 @@ class SharedEventStreamDiagnosticTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(report["reference_ok"])
         transport._connect.assert_awaited_once()
         transport._close.assert_not_awaited()
+
+
+class StateConditionalProbeTests(unittest.TestCase):
+    def test_actual_shell_skips_expensive_commands_in_standby_and_launcher(self):
+        import os
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        from fcm_test.playback import CURRENT_COMMAND, incremental_command, parse_probe
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            trace = directory / "trace"
+            scripts = {
+                "dumpsys": '#!/bin/sh\nprintf "%s\\n" "$1" >> "$TRACE"\n'
+                    'case "$1" in power) echo "mWakefulness=$POWER";; '
+                    'activity) echo "mResumedActivity: $ACTIVITY";; tv_input) echo "sessionStateMap:";; esac\n',
+                "logcat": '#!/bin/sh\necho logcat >> "$TRACE"\n',
+                "pidof": '#!/bin/sh\necho pidof >> "$TRACE"\necho 19019\n',
+                "date": '#!/bin/sh\necho date >> "$TRACE"\necho 1796749200\n',
+            }
+            for name, body in scripts.items():
+                path = directory / name
+                path.write_text(body)
+                path.chmod(0o755)
+            for command in (CURRENT_COMMAND, incremental_command(1796749190)):
+                for power, activity, expected in (
+                    ("Asleep", "launcher", ["power"]),
+                    ("Dozing", "launcher", ["power"]),
+                    ("Awake", "com.amazon.tv.launcher/.Main", ["power", "activity"]),
+                    ("Awake", "com.amazon.tv.livetv/.TvChannelsPlayerActivity t7082",
+                     ["power", "activity", "tv_input", "date", "pidof", "logcat"]),
+                    ("Awake", "com.amazon.tv.livetv/.TvChannelsPlayerActivityAlias}",
+                     ["power", "activity", "tv_input", "date", "pidof", "logcat"]),
+                ):
+                    trace.write_text("")
+                    env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"],
+                               TRACE=str(trace), POWER=power, ACTIVITY=activity)
+                    raw = subprocess.check_output(["sh", "-c", command], env=env, text=True)
+                    sections = parse_probe(raw)
+                    self.assertEqual(trace.read_text().splitlines(), expected)
+                    self.assertIn("mWakefulness=" + power, sections["power"])
+                    if power != "Awake":
+                        self.assertEqual(sections["tuner"], "")
+                        self.assertEqual(sections["media"], "")
+                        self.assertEqual(sections["tune_events"], "")

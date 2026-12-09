@@ -111,6 +111,11 @@ class TelevisionSwitch(SwitchEntity, RestoreEntity):
         self._power_target = expected
         try:
             await task
+            # One immediate refresh after confirmed direct power transition,
+            # outside control_access: never wait for the standby timer.
+            refresh = getattr(self.manager, "power_refresh", None)
+            if self.manager.transport is not None and refresh is not None:
+                refresh()
         finally:
             if self._power_task is task:
                 self._power_task = None

@@ -58,7 +58,11 @@ def _register_tune_service(hass):
                 "snapshot_busy": coordinator.snapshot_busy,
                 "snapshot_failures": coordinator.snapshot_failures,
                 "epg_service_requests": coordinator.programme_reader.requests,
-                "configured_poll_interval_seconds": 15,
+                "configured_poll_interval_seconds": coordinator.update_interval.total_seconds(),
+                "snapshot_off": coordinator.snapshot_off,
+                "snapshot_non_live": coordinator.snapshot_non_live,
+                "active_poll_interval_seconds": 15,
+                "standby_poll_interval_seconds": 60,
             }
         return report
 

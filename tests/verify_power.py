@@ -73,7 +73,13 @@ async def main():
     manager.command.return_value = sample("mWakefulness=Dozing")
     await reader.read()
     assert switch._attr_is_on is False
+    refreshes = []
+    def refresh():
+        assert not manager.lock.locked()
+        refreshes.append("refresh")
+    manager.power_refresh = refresh
     await switch.async_turn_on()
+    assert refreshes == ["refresh"]
     assert switch._attr_is_on is True
     manager.set_power.assert_awaited_once_with("on")
     manager.power_state.assert_not_awaited()

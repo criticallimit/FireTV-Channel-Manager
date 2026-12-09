@@ -57,3 +57,9 @@ These are user-reported device tests, not automated hardware tests. Sender list 
 References: https://developer.android.com/tools/logcat ; https://contributors.home-assistant.io/core/integrations/fetching-data/ ; https://adb-shell.readthedocs.io/en/stable/adb_shell.adb_device_async.html
 
 This document records a development plan, not completed optimization. No runtime source or release changes are made by this documentation commit.
+
+## Beta 34–37: measured tuner and standby work (2026-12-09)
+
+- Beta 34 user confirmed all physical remote sender changes are detected; latency remains too high. Native epoch-filter diagnostic matched 3/3 real events, 576 ms versus 4848 ms full history; global last-3000 query matched only 1/3. Keep the verified incremental cursor, overlap and recovery.
+- Beta 35 shared ADB stream: 2/2 physical sender events; 2860 ms concurrent read while changing; idle 12497 ms concurrent read and 106 payload bytes/20s. Do not enable this stream in production. Beta 36 heartbeat remains opt-in only, not a runtime solution.
+- Beta 37: 60-second standby fallback, 15-second active polling, power-only when asleep/dozing, activity check when awake, tuner/log only in Live TV. Immediate refresh after explicit confirmed power control, outside operation lock. Remote wake can take up to one standby interval plus query time; no external wake source has been established. Device verification still required. EPG scheduling unchanged.

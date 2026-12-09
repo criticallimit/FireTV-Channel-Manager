@@ -12,6 +12,11 @@ from .programme import CurrentProgrammeReader
 
 DOMAIN = "firetv_channel_manager"
 SCAN_INTERVAL = timedelta(seconds=15)
+STANDBY_INTERVAL = timedelta(seconds=60)
+
+def playback_interval(report):
+    """Slow only positively identified standby; never infer off from loss of ADB."""
+    return STANDBY_INTERVAL if report.get("status") == "off" else SCAN_INTERVAL
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -38,7 +43,17 @@ class PlaybackCoordinator(DataUpdateCoordinator):
         self.snapshot_attempts = 0
         self.snapshot_busy = 0
         self.snapshot_failures = 0
+        self.snapshot_off = 0
+        self.snapshot_non_live = 0
         self.manager.traffic_coordinator = self
+        self.manager.power_refresh = self.request_power_refresh
+
+    def request_power_refresh(self):
+        # Called only after an explicit confirmed power operation released its
+        # manager lock. HA owns the task lifetime, and async_refresh serializes
+        # coordinator refreshes and replaces the previous scheduled interval.
+        self.config_entry.async_create_background_task(
+            self.hass, self.async_refresh(), name=f"{self.name}_power_refresh")
 
     async def _async_update_data(self):
         self.snapshot_attempts += 1
@@ -46,11 +61,21 @@ class PlaybackCoordinator(DataUpdateCoordinator):
             report = await self.reader.read()
             if report.get("status") == "busy":
                 self.snapshot_busy += 1
+            self.update_interval = playback_interval(report)
+            if report.get("status") == "off":
+                self.snapshot_off += 1
+            elif report.get("status") in ("not_live_tv", "not_broadcast"):
+                self.snapshot_non_live += 1
             self._publish_position(report)
             programme = await self.programme_reader.read(report)
             return {**report, "programme": programme}
         except (HomeAssistantError, OSError, ValueError) as exc:
             self.snapshot_failures += 1
+            # If last confirmed off, retain the slow retry cadence on loss of
+            # ADB, without reporting the failed read as a confirmed off state.
+            self.update_interval = (STANDBY_INTERVAL
+                                    if getattr(self.manager, "observed_power", None) == "off"
+                                    else SCAN_INTERVAL)
             self._publish_position({})
             self.programme_reader.clear()
             raise UpdateFailed(str(exc)) from exc
