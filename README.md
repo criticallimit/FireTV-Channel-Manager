@@ -100,3 +100,7 @@ Support the Xiaomi virtual disk layout when the kernel loop backing-file attribu
 ## 1.2.9
 
 Adds a locally bundled Home Assistant management panel with a shared operation dialog, live maintenance status, USB preflight and explicit UUID-bound confirmation before private virtual disk conversion. Existing service and entity controls remain available. Persistent notifications remain a fallback if panel registration fails. Browser tests exercise the real JavaScript component against simulated Home Assistant responses; complete live frontend registration and physical-device synchronization are not established by those tests.
+
+## 1.2.10
+
+Isolate standalone broadcast inventory navigation using the existing sequential ADB maintenance transport. Restore native event monitoring after success or failure, without replaying commands or changing timeouts. Automated TCP recovery verified; the original physical-device timeout cause remains unconfirmed.
