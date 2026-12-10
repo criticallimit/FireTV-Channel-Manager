@@ -29,6 +29,15 @@ def _register_tune_service(hass):
             raise HomeAssistantError("Fire TV nicht eindeutig konfiguriert.")
         return managers[0]
 
+    async def handle_operation_status(call):
+        return get_manager(call).operation_status.snapshot()
+
+    hass.services.async_register(
+        DOMAIN, "operation_status", handle_operation_status,
+        schema=vol.Schema({vol.Optional("host"): str, vol.Optional("entity_id"): str}),
+        supports_response=SupportsResponse.ONLY,
+    )
+
     async def handle_tune(call):
         return await tune_channel(get_manager(call), call.data["channel_id"])
 
@@ -190,6 +199,7 @@ async def async_unload_entry(hass, entry):
             if manager.transport is not None:
                 await manager.transport.close()
         if not hass.data[DOMAIN]:
+            hass.services.async_remove(DOMAIN, "operation_status")
             hass.services.async_remove(DOMAIN, "tune_channel")
             hass.services.async_remove(DOMAIN, "inspect_channel_overview")
             hass.services.async_remove(DOMAIN, "inspect_playback")
