@@ -16,7 +16,7 @@ from .transport import DirectADB
 from .turnstile import send_command, wake_via_dial
 from .usb import ensure_sync_storage
 from .inventory import (read_broadcast_overview, require_verified_sync_groups,
-                        verify_broadcast_export)
+                        verify_broadcast_export, configured_broadcast_groups)
 import hashlib
 import base64
 
