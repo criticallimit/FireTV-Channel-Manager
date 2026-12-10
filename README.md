@@ -92,3 +92,7 @@ Adds on-demand `firetv_channel_manager.usb_status` and `firetv_channel_manager.u
 ## 1.2.7
 
 Extends `firetv_channel_manager.usb_status` with read-only adopted-storage diagnostics and virtual loop backing-file identification. The existing `usb_create` action can optionally convert a private virtual disk to public storage, only with the exact diagnosed UUID (`confirm_uuid`) and explicit `accept_data_loss: true`. This erases the selected virtual disk. Guards require an unambiguous virtual backing file, internal primary storage, no detected packages on the private volume, and an unchanged disk inventory; unknown evidence blocks conversion. Package inspection cannot establish that the volume is empty. Back up or move all needed data before explicitly confirming conversion. The action never retries an uncertain partition command, and checks for a writable public mount afterward. No additional polling. Physical Fire OS behavior is not verified by the simulated tests.
+
+## 1.2.8
+
+Support the Xiaomi virtual disk layout when the kernel loop backing-file attribute cannot be read. Require exact live Android storage metadata (Virtual label, 512 MiB size, /sys/virtual path and matching private volume identity); contradictory backing-file evidence blocks conversion. Recheck live storage metadata and inventory immediately before partitioning. Explicit UUID and data-loss acceptance remain mandatory. No claim that the private disk is empty. The shell guard is tested with simulated storage commands; physical conversion remains unverified.
