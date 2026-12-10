@@ -48,12 +48,18 @@ async def run_operation(manager, operation):
                     await refresh()
             if status is not None:
                 status.publish(status.state["message"], status="completed")
+                result = getattr(manager, "notify_result", None)
+                if result is not None:
+                    result(status.state["message"])
         except asyncio.CancelledError:
             if status is not None:
                 status.publish("Vorgang unterbrochen; Ergebnis nicht bestätigt.", status="cancelled")
             raise
         except Exception as exc:
             manager.notify("Synchronisierung gestoppt: " + str(exc))
+            result = getattr(manager, "notify_result", None)
+            if result is not None:
+                result("Synchronisierung fehlgeschlagen: " + str(exc))
             if status is not None:
                 status.publish(str(exc), status="error")
             raise HomeAssistantError(str(exc)) from exc
