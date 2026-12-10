@@ -16,6 +16,9 @@ async def control_access(manager):
 async def run_operation(manager, operation):
     if operation == "cancel":
         manager.cancel = True
+        status = getattr(manager, "operation_status", None)
+        if status is not None and status.state["status"] == "running":
+            status.publish("Abbruch angefordert.", status="cancelling")
         return
     if operation not in ("transfer", "original", "diagnose_csv"):
         raise HomeAssistantError("Unbekannte Senderlistenaktion.")
@@ -25,6 +28,9 @@ async def run_operation(manager, operation):
         transport = getattr(manager, "transport", None)
         coordinator = getattr(manager, "traffic_coordinator", None)
         isolated = False
+        status = getattr(manager, "operation_status", None)
+        if status is not None:
+            status.publish("Vorgang gestartet.", status="running", operation=operation)
         try:
             if operation in ("transfer", "original"):
                 if transport is not None:
@@ -43,8 +49,16 @@ async def run_operation(manager, operation):
                         await refresh()
             else:
                 await manager.diagnosis()
+            if status is not None:
+                status.publish(status.state["message"], status="completed")
+        except asyncio.CancelledError:
+            if status is not None:
+                status.publish("Vorgang unterbrochen; Ergebnis nicht bestätigt.", status="cancelled")
+            raise
         except Exception as exc:
             manager.notify("Sicherung gestoppt: " + str(exc))
+            if status is not None:
+                status.publish(str(exc), status="error")
             raise HomeAssistantError(str(exc)) from exc
         finally:
             if isolated:
