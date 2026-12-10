@@ -51,38 +51,6 @@ cancel_sync:
             - domain: media_player
               integration: androidtv
 
-restore_original:
-  name: Originalsenderliste wiederherstellen
-  description: Stellt die gesicherte Originalsenderliste über den geprüften nativen Import wieder her.
-  fields:
-    host:
-      name: Fire-TV-IP (optional bei einem Gerät)
-      selector:
-        text:
-    entity_id:
-      name: Bisherige ADB-Entität (nur bei älterer Einrichtung)
-      selector:
-        entity:
-          filter:
-            - domain: media_player
-              integration: androidtv
-
-diagnose:
-  name: Diagnose anzeigen
-  description: Zeigt die gespeicherte Senderlisten- und Importdiagnose an.
-  fields:
-    host:
-      name: Fire-TV-IP (optional bei einem Gerät)
-      selector:
-        text:
-    entity_id:
-      name: Bisherige ADB-Entität (nur bei älterer Einrichtung)
-      selector:
-        entity:
-          filter:
-            - domain: media_player
-              integration: androidtv
-
 inspect_playback:
   name: Aktuellen TV-Sender diagnostizieren
   description: Liest die aktive Wiedergabesitzung und relevante lokale Tunerinformationen aus. Keine Senderänderung.
@@ -93,48 +61,6 @@ inspect_playback:
         text:
     entity_id:
       name: Bisherige ADB-Entität (nur bei älterer Einrichtung)
-      selector:
-        text:
-
-usb_list:
-  name: USB – Dateien anzeigen
-  description: Zeigt Einträge des eindeutigen virtuellen USB-Datenträgers und ihren Schutzstatus. Keine Datei wird verändert.
-  fields:
-    host:
-      name: Fire-TV-IP (optional bei einem Gerät)
-      selector:
-        text:
-
-usb_delete:
-  name: USB – Einzelne Senderlistendatei löschen
-  description: Löscht nur eine ungeschützte HD+-Senderlistendatei aus der aktuellen USB-Liste. Ohne Bestätigung nur Vorschau.
-  fields:
-    path:
-      name: Vollständiger Dateipfad aus USB – Dateien anzeigen
-      required: true
-      selector:
-        text:
-    confirm:
-      name: Löschen bestätigen
-      default: false
-      selector:
-        boolean:
-    host:
-      name: Fire-TV-IP (optional bei einem Gerät)
-      selector:
-        text:
-
-usb_cleanup:
-  name: USB – Alte Senderlisten bereinigen
-  description: Zeigt zunächst löschbare HD+-CSV- und zugehörige .part-Dateien. Mit Bestätigung werden diese entfernt. Der letzte verifizierte Export bleibt auf dem USB-Datenträger; die Originalsicherung bleibt in Home Assistant.
-  fields:
-    confirm:
-      name: Löschen bestätigen
-      default: false
-      selector:
-        boolean:
-    host:
-      name: Fire-TV-IP (optional bei einem Gerät)
       selector:
         text:
 
