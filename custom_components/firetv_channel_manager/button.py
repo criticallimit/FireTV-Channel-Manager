@@ -14,11 +14,9 @@ from .operations import run_operation
 from .operation_status import OperationStatus
 from .transport import DirectADB
 from .turnstile import send_command, wake_via_dial
-from .usb import cleanup_after_verified_sync, ensure_sync_storage
-from .broadcast_plan import save_broadcast_preview, plan_broadcast_restore
-from .broadcast_experimental import run_experimental
+from .usb import ensure_sync_storage
 from .inventory import (read_broadcast_overview, require_verified_sync_groups,
-                        verify_broadcast_export, configured_broadcast_groups, backup_broadcast_groups,
+                        verify_broadcast_export,
                         broadcast_diagnostic)
 import hashlib
 import base64
@@ -512,68 +510,18 @@ class Manager:
         raise HomeAssistantError("Kein neuer nativer Export gefunden; keine Reihenfolge bestätigt.")
 
     async def synchronize(self, original=False):
+        if original:
+            raise HomeAssistantError("Originalwiederherstellung wird nicht mehr unterstützt.")
         if await self.power_state() != "on":
             raise HomeAssistantError("Fernseher zuerst einschalten (Wake-on-LAN bleibt separat).")
         self.notify("USB – Speicher prüfen und vorbereiten.")
         storage = await ensure_sync_storage(self)
         self.notify("USB – Bereit: " + storage["volume"])
-        self.notify("1/4 – Broadcast-Senderbestand prüfen und sichern.")
+        self.notify("1/4 – Senderbestand prüfen und temporär exportieren.")
         overview = await read_broadcast_overview(self)
-        active = configured_broadcast_groups(overview)
-        # Invalidate old tuning maps before a different or incomplete broadcast workflow.
-        if len(active) != 1 or active[0]["label"] != "HD+":
-            data = await self.store.async_load() or {}
-            data["broadcast_experimental_active"] = True
-            data.pop("broadcast_tuning", None)
-            await self.store.async_save(data)
-        if len(active) == 1 and active[0]["label"] != "HD+":
-            group = active[0]
-            data = await self.store.async_load() or {}
-            saved = data.get("broadcast_original") if original else None
-            if original and not saved:
-                raise HomeAssistantError("Broadcast-Originalsicherung fehlt.")
-            archive = await backup_broadcast_groups(self, overview)
-            if not archive["complete"]:
-                raise HomeAssistantError("Broadcast-Sicherung unvollständig. Keine Sender verändert.")
-            guide = None
-            if not original:
-                preview = await save_broadcast_preview(self, archive)
-                guide = [{"id": e["guide_id"], "name": e["name"]} for e in preview["entries"]]
-            self.notify("Experimenteller Broadcast-Import – Originalsicherung vorhanden.")
-            report = await run_experimental(self, group, archive, original=saved, guide=guide)
-            self.notify(f"Experimentelle Broadcast-Senderliste geprüft: {report['count']} Sender." +
-                        (" Import verifiziert." if report["changed"] else " Keine Änderung erforderlich."))
-            return
-        if len(active) != 1 or active[0]["native_export"] != "verified_hdplus":
-            if original:
-                data = await self.store.async_load() or {}
-                saved = data.get("broadcast_original")
-                if not saved:
-                    raise HomeAssistantError("Vollständige Broadcast-Originalsicherung fehlt. Keine Sender verändert.")
-                archive = await backup_broadcast_groups(self, overview)
-                if not archive["complete"]:
-                    raise HomeAssistantError("Aktueller Broadcast-Export unvollständig. Keine Sender verändert.")
-                report = plan_broadcast_restore(saved, archive)
-                data = await self.store.async_load() or {}
-                data["broadcast_restore_preview"] = report
-                await self.store.async_save(data)
-                if not report["same_inventory"]:
-                    raise HomeAssistantError("Broadcast-Senderbestand hat sich geändert. Wiederherstellung gestoppt.")
-                raise HomeAssistantError(f"Original und aktueller Broadcast-Bestand geprüft: {report['current_count']} Sender. "
-                                         "Nativer Import noch nicht verifiziert. Keine Sender verändert.")
-            archive = await backup_broadcast_groups(self, overview)
-            count = sum(e["verified_count"] or 0 for e in archive["groups"])
-            message = f"Broadcast-Sicherung: {count} von {archive['expected_count']} Sendern geprüft."
-            if archive["complete"]:
-                preview = await save_broadcast_preview(self, archive)
-                message += f" TV Guide: {preview['matched']} von {preview['requested']} zugeordnet."
-                if preview["duplicate_slots"]:
-                    message += f" {len(preview['duplicate_slots'])} gruppenübergreifend doppelte Programmplätze."
-            raise HomeAssistantError(message +
-                                     " Import für diese Empfangsarten noch nicht verifiziert. Keine Sender verändert.")
+        # Only the native HD+ import has been verified on physical hardware.
+        # Do not silently run an experimental import without a recovery archive.
         group = require_verified_sync_groups(overview)
-        if original:
-            raise HomeAssistantError("Originalwiederherstellung wird nicht mehr unterstützt.")
         work = SyncWorkStore()
         fresh_path, current = await self.export_current()
         verify_broadcast_export(group, current)
