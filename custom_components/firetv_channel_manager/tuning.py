@@ -106,6 +106,20 @@ def verified_rows(data):
     return rows
 
 
+async def migrate_sender_map(store):
+    """Upgrade verified legacy tuning data without deleting existing backups."""
+    data = await store.async_load() or {}
+    if "sender_map" in data:
+        return
+    try:
+        snapshot = compact_sender_map(verified_rows(data))
+    except HomeAssistantError:
+        # Never revive an incomplete or unverified legacy import.
+        return
+    data["sender_map"] = snapshot
+    await store.async_save(data)
+
+
 def resolve_channel(data, guide_channel):
     rows = verified_rows(data)
     chosen, _ = select_stations(rows, [guide_channel])
