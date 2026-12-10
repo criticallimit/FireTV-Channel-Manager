@@ -230,7 +230,7 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         declared = yaml.safe_load((package_dir / "services.yaml").read_text())
         expected = {"tune_channel", "inspect_channel_overview", "cancel_sync",
                     "restore_original", "diagnose", "inspect_playback", "usb_list",
-                    "usb_delete", "usb_cleanup", "usb_status", "usb_create", "wake_packet", "inspect_traffic", "operation_status"}
+                    "usb_delete", "usb_cleanup", "usb_status", "usb_create", "wake_packet", "inspect_traffic", "operation_status", "synchronize"}
         self.assertEqual(set(declared), expected)
         async with session(standby=True) as (hass, entry, tv, transport, c, changes, calls):
             hass.data[module.DOMAIN] = {entry.entry_id: c.manager}
