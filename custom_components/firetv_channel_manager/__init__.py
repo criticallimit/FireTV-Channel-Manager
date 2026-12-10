@@ -8,7 +8,7 @@ from .operations import run_operation
 from .playback import inspect_playback
 from homeassistant.helpers import entity_registry as er
 from .button import Manager
-from .usb import usb_action
+from .usb import usb_action, usb_provision
 
 DOMAIN = "firetv_channel_manager"
 PLATFORMS = [Platform.BUTTON, Platform.SWITCH, Platform.NUMBER, Platform.SENSOR]
@@ -97,8 +97,16 @@ def _register_tune_service(hass):
     async def handle_usb_cleanup(call):
         return await usb_action(get_manager(call), "cleanup", confirm=call.data.get("confirm", False))
 
+    async def handle_usb_status(call):
+        return await usb_provision(get_manager(call))
+
+    async def handle_usb_create(call):
+        return await usb_provision(get_manager(call), create=True)
+
     usb_target = {vol.Optional("entity_id"): str, vol.Optional("host"): str}
     for service, handler, fields in (
+        ("usb_status", handle_usb_status, {}),
+        ("usb_create", handle_usb_create, {}),
         ("usb_list", handle_usb_list, {}),
         ("usb_delete", handle_usb_delete, {vol.Required("path"): str, vol.Optional("confirm", default=False): bool}),
         ("usb_cleanup", handle_usb_cleanup, {vol.Optional("confirm", default=False): bool}),
@@ -183,7 +191,7 @@ async def async_unload_entry(hass, entry):
             hass.services.async_remove(DOMAIN, "inspect_playback")
             hass.services.async_remove(DOMAIN, "wake_packet")
             hass.services.async_remove(DOMAIN, "inspect_traffic")
-            for service in ("cancel_sync", "restore_original", "diagnose", "usb_list", "usb_delete", "usb_cleanup"):
+            for service in ("cancel_sync", "restore_original", "diagnose", "usb_list", "usb_delete", "usb_cleanup", "usb_status", "usb_create"):
                 hass.services.async_remove(DOMAIN, service)
         return True
     return False
