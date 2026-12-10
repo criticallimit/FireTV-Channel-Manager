@@ -66,7 +66,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain="firetv_channel_manager"):
                         else:
                             if old_mac and not mac:
                                 info["mac"] = old_mac
-                            self._pending_info = {**entry.data, **info}
+                            self._pending_info = info
                             self._pending_entry = entry
                             return await self.async_step_pairing()
                     else:
