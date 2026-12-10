@@ -182,6 +182,22 @@ async def private_storage_diagnostics(manager, report):
         if any("/mnt/expand/" + uuid + "/" in line for uuid in private_uuids)])
     report["primary_on_private"] = (None if not report["primary_storage_uuid"] else
         report["primary_storage_uuid"] in private_uuids)
+    # Verify the kernel device and its backing file, not just a disk number.
+    # A missing or restricted sysfs entry is unknown, never positive evidence.
+    report["virtual_disk_identity"] = None
+    disk = re.fullmatch(r"disk:([0-9]+),([0-9]+)", report["disks"])
+    if disk and report["virtual_enabled"] == "true":
+        node = "/sys/dev/block/" + disk[1] + ":" + disk[2]
+        try:
+            raw = await manager.command(
+                f"cat {node}/loop/backing_file && echo FCM_STORAGE_OK")
+            lines = raw.splitlines()
+            if lines and lines[-1].strip() == "FCM_STORAGE_OK":
+                backing = "\n".join(lines[:-1]).strip()
+                report["virtual_disk_identity"] = (
+                    backing == "/data/misc/vold/virtual_disk")
+        except Exception:
+            pass
     report["safe_to_format"] = False
     return report
 
