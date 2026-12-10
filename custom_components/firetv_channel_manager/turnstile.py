@@ -27,7 +27,11 @@ class PairingError(HomeAssistantError):
 
 
 class NotSent(HomeAssistantError):
-    """Connection failed before sending a command; ADB fallback is safe."""
+    """Connection failed before sending a command."""
+
+
+class ServiceUnavailable(NotSent):
+    """TCP connection failed before dispatch; remote activation may help."""
 MAX_RESPONSE = 65536
 PRIVATE_NETS = tuple(ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 
@@ -93,8 +97,10 @@ async def request(hass, host, fingerprint, method, path, *, token=None, body=Non
                 except (ValueError, UnicodeError):
                     payload = None
             return response.status, payload
-    except (aiohttp.ClientConnectorError, aiohttp.ServerFingerprintMismatch) as exc:
-        raise NotSent("Turnstile connection failed before request: " + type(exc).__name__) from None
+    except (aiohttp.ClientConnectorSSLError, aiohttp.ServerFingerprintMismatch) as exc:
+        raise NotSent("Turnstile TLS verification failed: " + type(exc).__name__) from None
+    except aiohttp.ClientConnectorError as exc:
+        raise ServiceUnavailable("Turnstile connection failed before request: " + type(exc).__name__) from None
     except (aiohttp.ClientError, OSError, TimeoutError) as exc:
         # Never echo HTTP headers, PIN, token or response body in errors.
         raise HomeAssistantError("Turnstile HTTPS request failed: " + type(exc).__name__) from None
@@ -168,6 +174,20 @@ async def send_command(hass, entry, action):
     try:
         status, payload = await request(hass, host, fingerprint, "POST",
             "/v1/FireTV?action=" + action, token=token)
+    except ServiceUnavailable:
+        # Only audio, explicitly requested by the user. Never wake on background
+        # polling or retry sleep, certificate failures or ambiguous dispatch.
+        if action not in ("volume_up", "volume_down", "mute"):
+            return False
+        if not await wake_via_dial(hass, entry):
+            return False
+        # DIAL acknowledgement is not proof of readiness; one bounded attempt.
+        await asyncio.sleep(1)
+        try:
+            status, payload = await request(hass, host, fingerprint, "POST",
+                "/v1/FireTV?action=" + action, token=token)
+        except NotSent:
+            return False
     except NotSent:
         return False
     if 200 <= status < 300:
