@@ -201,7 +201,21 @@ async def inspect_channel_overview(manager):
         raise HomeAssistantError("Senderverwaltung läuft bereits.")
     async with manager.lock:
         manager.cancel = False
-        return await read_broadcast_overview(manager)
+        transport = getattr(manager, "transport", None)
+        coordinator = getattr(manager, "traffic_coordinator", None)
+        isolated = False
+        try:
+            if transport is not None:
+                await transport.begin_maintenance()
+                isolated = True
+                if coordinator is not None:
+                    coordinator.suspend_for_maintenance()
+            return await read_broadcast_overview(manager)
+        finally:
+            if isolated:
+                transport.end_maintenance()
+                if coordinator is not None:
+                    coordinator.resume_after_maintenance()
 
 
 async def backup_broadcast_groups(manager, overview):
