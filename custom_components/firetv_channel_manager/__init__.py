@@ -8,7 +8,7 @@ from .operations import run_operation
 from .playback import inspect_playback
 from homeassistant.helpers import entity_registry as er
 from .button import Manager
-from .usb import usb_action, usb_provision
+from .usb import usb_provision
 
 DOMAIN = "firetv_channel_manager"
 PLATFORMS = [Platform.BUTTON, Platform.SWITCH, Platform.NUMBER, Platform.SENSOR]
@@ -97,21 +97,6 @@ def _register_tune_service(hass):
     async def handle_cancel(call):
         await run_operation(get_manager(call), "cancel")
 
-    async def handle_restore(call):
-        await run_operation(get_manager(call), "original")
-
-    async def handle_diagnose(call):
-        await run_operation(get_manager(call), "diagnose_csv")
-
-    async def handle_usb_list(call):
-        return await usb_action(get_manager(call), "list")
-
-    async def handle_usb_delete(call):
-        return await usb_action(get_manager(call), "delete", path=call.data["path"], confirm=call.data.get("confirm", False))
-
-    async def handle_usb_cleanup(call):
-        return await usb_action(get_manager(call), "cleanup", confirm=call.data.get("confirm", False))
-
     async def handle_usb_status(call):
         return await usb_provision(get_manager(call))
 
@@ -126,9 +111,6 @@ def _register_tune_service(hass):
         ("usb_create", handle_usb_create, {
             vol.Optional("confirm_uuid"): vol.All(str, vol.Match(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")),
             vol.Optional("accept_data_loss", default=False): bool}),
-        ("usb_list", handle_usb_list, {}),
-        ("usb_delete", handle_usb_delete, {vol.Required("path"): str, vol.Optional("confirm", default=False): bool}),
-        ("usb_cleanup", handle_usb_cleanup, {vol.Optional("confirm", default=False): bool}),
     ):
         hass.services.async_register(DOMAIN, service, handler,
             schema=vol.Schema({**usb_target, **fields}), supports_response=SupportsResponse.OPTIONAL)
@@ -136,8 +118,6 @@ def _register_tune_service(hass):
     for service, handler in (
         ("synchronize", handle_sync),
         ("cancel_sync", handle_cancel),
-        ("restore_original", handle_restore),
-        ("diagnose", handle_diagnose),
     ):
         hass.services.async_register(
             DOMAIN, service, handler,
@@ -212,7 +192,7 @@ async def async_unload_entry(hass, entry):
             hass.services.async_remove(DOMAIN, "inspect_playback")
             hass.services.async_remove(DOMAIN, "wake_packet")
             hass.services.async_remove(DOMAIN, "inspect_traffic")
-            for service in ("synchronize", "cancel_sync", "restore_original", "diagnose", "usb_list", "usb_delete", "usb_cleanup", "usb_status", "usb_create"):
+            for service in ("synchronize", "cancel_sync", "usb_status", "usb_create"):
                 hass.services.async_remove(DOMAIN, service)
         return True
     return False
