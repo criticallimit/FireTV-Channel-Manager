@@ -20,10 +20,10 @@ async def run_operation(manager, operation):
         if status is not None and status.state["status"] == "running":
             status.publish("Abbruch angefordert.", status="cancelling")
         return
-    if operation not in ("transfer", "original", "diagnose_csv"):
+    if operation != "transfer":
         raise HomeAssistantError("Unbekannte Senderlistenaktion.")
     if manager.lock.locked():
-        raise HomeAssistantError("Sicherung läuft bereits")
+        raise HomeAssistantError("Synchronisierung läuft bereits")
     async with manager.lock:
         transport = getattr(manager, "transport", None)
         coordinator = getattr(manager, "traffic_coordinator", None)
@@ -32,23 +32,20 @@ async def run_operation(manager, operation):
         if status is not None:
             status.publish("Vorgang gestartet.", status="running", operation=operation)
         try:
-            if operation in ("transfer", "original"):
-                if transport is not None:
-                    await transport.begin_maintenance()
-                    isolated = True
-                    if coordinator is not None:
-                        coordinator.suspend_for_maintenance()
-                manager.cancel = False
-                try:
-                    await asyncio.wait_for(
-                        manager.synchronize(original=operation == "original"), timeout=900
-                    )
-                finally:
-                    refresh = getattr(manager, "programme_refresh", None)
-                    if refresh is not None:
-                        await refresh()
-            else:
-                await manager.diagnosis()
+            if transport is not None:
+                await transport.begin_maintenance()
+                isolated = True
+                if coordinator is not None:
+                    coordinator.suspend_for_maintenance()
+            manager.cancel = False
+            try:
+                await asyncio.wait_for(
+                    manager.synchronize(original=False), timeout=900
+                )
+            finally:
+                refresh = getattr(manager, "programme_refresh", None)
+                if refresh is not None:
+                    await refresh()
             if status is not None:
                 status.publish(status.state["message"], status="completed")
         except asyncio.CancelledError:
@@ -56,7 +53,7 @@ async def run_operation(manager, operation):
                 status.publish("Vorgang unterbrochen; Ergebnis nicht bestätigt.", status="cancelled")
             raise
         except Exception as exc:
-            manager.notify("Sicherung gestoppt: " + str(exc))
+            manager.notify("Synchronisierung gestoppt: " + str(exc))
             if status is not None:
                 status.publish(str(exc), status="error")
             raise HomeAssistantError(str(exc)) from exc
