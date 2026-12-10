@@ -1,4 +1,3 @@
-import logging
 import voluptuous as vol
 from homeassistant.const import Platform
 from homeassistant.core import SupportsResponse
@@ -11,7 +10,6 @@ from homeassistant.helpers import entity_registry as er
 from .button import Manager
 from .usb import usb_action, usb_provision
 
-_LOGGER = logging.getLogger(__name__)
 DOMAIN = "firetv_channel_manager"
 PLATFORMS = [Platform.BUTTON, Platform.SWITCH, Platform.NUMBER, Platform.SENSOR]
 
@@ -176,7 +174,7 @@ def _register_tune_service(hass):
 
 async def async_setup_entry(hass, entry):
     registry = er.async_get(hass)
-    obsolete = {f'{entry.entry_id}_{kind}' for kind in ('install', 'diagnose', 'result', 'backup', 'status', 'guide', 'import', 'verify', 'cancel', 'original', 'diagnose_csv', 'turnstile_export', 'https_inspect')}
+    obsolete = {f'{entry.entry_id}_{kind}' for kind in ('install', 'diagnose', 'result', 'backup', 'status', 'guide', 'import', 'verify', 'cancel', 'original', 'diagnose_csv', 'turnstile_export', 'https_inspect', 'usb_list', 'usb_cleanup')}
     for item in er.async_entries_for_config_entry(registry, entry.entry_id):
         if item.platform == DOMAIN and item.unique_id in obsolete:
             registry.async_remove(item.entity_id)
@@ -196,13 +194,6 @@ async def async_setup_entry(hass, entry):
     if entry.title == "Fire TV Channel Manager":
         hass.config_entries.async_update_entry(entry, title="Smart TV Manager for Amazon Fire TV")
     _register_tune_service(hass)
-    # Optional frontend: a failed UI registration must not break TV control.
-    if hass.http is not None and "frontend" in hass.config.components:
-        try:
-            from .management_panel import async_register_management_panel
-            await async_register_management_panel(hass)
-        except Exception:
-            _LOGGER.exception("Fire TV management panel registration failed")
     return True
 
 async def async_unload_entry(hass, entry):
@@ -215,8 +206,6 @@ async def async_unload_entry(hass, entry):
             if manager.transport is not None:
                 await manager.transport.close()
         if not hass.data[DOMAIN]:
-            from .management_panel import async_remove_management_panel
-            async_remove_management_panel(hass)
             hass.services.async_remove(DOMAIN, "operation_status")
             hass.services.async_remove(DOMAIN, "tune_channel")
             hass.services.async_remove(DOMAIN, "inspect_channel_overview")
