@@ -48,7 +48,15 @@
     },
     "error": {
       "turnstile_connect": "HTTPS pairing unavailable. Turn on the TV and try again.",
-      "turnstile_pin": "PIN or HTTPS connection not confirmed. Restart pairing if the PIN has expired."
+      "turnstile_pin": "PIN or HTTPS connection not confirmed. Restart pairing if the PIN has expired.",
+      "turnstile_tls": "HTTPS connection to port 8080 failed (TLS).",
+      "turnstile_pin_connect": "HTTPS connection failed before requesting the PIN.",
+      "turnstile_pin_request": "PIN request could not be confirmed.",
+      "turnstile_pin_http_401": "PIN request unauthorized (HTTP 401).",
+      "turnstile_pin_http_403": "PIN request forbidden (HTTP 403).",
+      "turnstile_pin_http_404": "PIN endpoint unavailable (HTTP 404).",
+      "turnstile_pin_http_503": "Remote service unavailable (HTTP 503).",
+      "turnstile_pin_rejected": "The TV rejected the PIN request."
     }
   }
 }
