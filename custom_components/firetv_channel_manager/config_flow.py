@@ -3,7 +3,7 @@ from homeassistant import config_entries
 from homeassistant.helpers import entity_registry
 from homeassistant.exceptions import HomeAssistantError
 from .transport import DirectADB, validated_host, normalize_mac
-from .turnstile import OPTION, start_pairing, finish_pairing
+from .turnstile import OPTION, PairingError, start_pairing, finish_pairing
 
 
 class ConfigFlow(config_entries.ConfigFlow, domain="firetv_channel_manager"):
@@ -102,6 +102,8 @@ class TurnstileOptionsFlow(config_entries.OptionsFlow):
                 try:
                     self._fingerprint = await start_pairing(self.hass, self.config_entry.data.get("host"))
                     return await self.async_step_pin()
+                except PairingError as exc:
+                    errors["base"] = exc.code
                 except HomeAssistantError:
                     errors["base"] = "turnstile_connect"
             else:
