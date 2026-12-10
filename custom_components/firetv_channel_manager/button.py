@@ -577,6 +577,11 @@ class Manager:
         data = await self.store.async_load() or {}
         data.pop("broadcast_experimental_active", None)
         data.pop("broadcast_tuning", None)
+        # Commit the compact mapping only after independent read-back verification.
+        from .tuning import compact_sender_map, verified_rows
+        legacy = dict(data)
+        legacy.pop("sender_map", None)
+        data["sender_map"] = compact_sender_map(verified_rows(legacy))
         await self.store.async_save(data)
         try:
             removed = await cleanup_after_verified_sync(self)
