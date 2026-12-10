@@ -66,11 +66,14 @@ class ConfigFlow(config_entries.ConfigFlow, domain="firetv_channel_manager"):
                         else:
                             if old_mac and not mac:
                                 info["mac"] = old_mac
-                            return self.async_update_reload_and_abort(entry, data=info)
+                            self._pending_info = {**entry.data, **info}
+                            self._pending_entry = entry
+                            return await self.async_step_pairing()
                     else:
                         await self.async_set_unique_id("mac:" + mac if mac else "ip:" + host)
                         self._abort_if_unique_id_configured()
                         self._pending_info = info
+                        self._pending_entry = None
                         return await self.async_step_pairing()
         return self._show_ip_form(user_input, entry, errors)
 
@@ -89,13 +92,28 @@ class ConfigFlow(config_entries.ConfigFlow, domain="firetv_channel_manager"):
     async def async_step_user(self, user_input=None):
         return await self._setup_ip(user_input)
 
+    def _finish_setup(self, pairing=None):
+        """Commit connection settings only after successful pairing or explicit skip."""
+        entry = self._pending_entry
+        if entry is None:
+            return self.async_create_entry(
+                title="Smart TV Manager for Amazon Fire TV",
+                data=self._pending_info, options={OPTION: pairing} if pairing else {})
+        options = dict(entry.options)
+        if pairing is not None:
+            options[OPTION] = pairing
+        elif (options.get(OPTION) or {}).get("host") != self._pending_info["host"]:
+            # An authorization is bound to the exact host; never reuse it at a new IP.
+            options.pop(OPTION, None)
+        return self.async_update_reload_and_abort(
+            entry, data=self._pending_info, options=options)
+
     async def async_step_pairing(self, user_input=None):
-        """Continue initial setup with the existing explicit PIN protocol."""
+        """Continue initial setup or reconfiguration with explicit PIN pairing."""
         errors = {}
         if user_input is not None:
             if not user_input["pair"]:
-                return self.async_create_entry(
-                    title="Smart TV Manager for Amazon Fire TV", data=self._pending_info)
+                return self._finish_setup()
             try:
                 self._fingerprint = await start_pairing(self.hass, self._pending_info["host"])
             except PairingError as exc:
@@ -104,8 +122,12 @@ class ConfigFlow(config_entries.ConfigFlow, domain="firetv_channel_manager"):
                 errors["base"] = "turnstile_connect"
             else:
                 return await self.async_step_pairing_pin()
+        existing = self._pending_entry
+        saved = (existing.options.get(OPTION) or {}) if existing else {}
+        already_paired = (saved.get("host") == self._pending_info["host"]
+                          and bool(saved.get("token")) and bool(saved.get("fingerprint")))
         return self.async_show_form(step_id="pairing",
-            data_schema=vol.Schema({vol.Required("pair", default=True): bool}), errors=errors)
+            data_schema=vol.Schema({vol.Required("pair", default=not already_paired): bool}), errors=errors)
 
     async def async_step_pairing_pin(self, user_input=None):
         errors = {}
@@ -116,9 +138,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain="firetv_channel_manager"):
             except HomeAssistantError:
                 errors["base"] = "turnstile_pin"
             else:
-                return self.async_create_entry(
-                    title="Smart TV Manager for Amazon Fire TV",
-                    data=self._pending_info, options={OPTION: pairing})
+                return self._finish_setup(pairing)
         return self.async_show_form(step_id="pairing_pin",
             data_schema=vol.Schema({vol.Required("pin"): str}), errors=errors)
 
