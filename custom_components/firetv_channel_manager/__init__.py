@@ -2,7 +2,7 @@ import voluptuous as vol
 from homeassistant.const import Platform
 from homeassistant.core import SupportsResponse
 from homeassistant.exceptions import HomeAssistantError
-from .tuning import tune_channel
+from .tuning import tune_channel, migrate_sender_map
 from .inventory import inspect_channel_overview
 from .operations import run_operation
 from .playback import inspect_playback
@@ -160,6 +160,7 @@ async def async_setup_entry(hass, entry):
             registry.async_remove(item.entity_id)
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = Manager(hass, entry)
     try:
+        await migrate_sender_map(hass.data[DOMAIN][entry.entry_id].store)
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     except Exception:
         manager = hass.data[DOMAIN].pop(entry.entry_id, None)
