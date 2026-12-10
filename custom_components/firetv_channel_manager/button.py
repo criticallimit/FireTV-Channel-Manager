@@ -8,7 +8,7 @@ from homeassistant.components import persistent_notification
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.storage import Store
-from .guide_sync import prepare, stage, export_paths, read_verified, compare_exports, diagnose_saved
+from .guide_sync import prepare, stage, export_paths, read_verified, compare_exports
 from .controls import REMOTE_KEYS, press_remote_key
 from .operations import run_operation
 from .operation_status import OperationStatus
@@ -16,8 +16,7 @@ from .transport import DirectADB
 from .turnstile import send_command, wake_via_dial
 from .usb import ensure_sync_storage
 from .inventory import (read_broadcast_overview, require_verified_sync_groups,
-                        verify_broadcast_export,
-                        broadcast_diagnostic)
+                        verify_broadcast_export)
 import hashlib
 import base64
 
@@ -78,8 +77,12 @@ class Manager:
 
     def notify(self, message):
         self.operation_status.publish(message)
-        if not self.hass.data.get("firetv_manager_panel_registration", {}).get("registered"):
-            persistent_notification.async_create(self.hass, message, title="Smart TV Manager for Amazon Fire TV", notification_id=self.notification_id)
+
+    def notify_result(self, message):
+        """One native HA notification per completed or failed sync."""
+        persistent_notification.async_create(
+            self.hass, message, title="TV Guide synchronisieren",
+            notification_id=self.notification_id)
 
     async def command(self, command):
         if self.transport is not None:
@@ -364,30 +367,6 @@ class Manager:
         trace["captured"] = datetime.now(timezone.utc).isoformat()
         await store.async_save(data)
         return trace
-
-    @staticmethod
-    def trace_text(trace):
-        if not trace:
-            return "Noch kein Importprotokoll vorhanden."
-        lines = ["Importprotokoll", "Soll-Datei: " + trace["path"], "Status: " + trace["status"], "Dialog nach Dateiauswahl:", *trace.get("dialog", []), "Amazon-Protokoll:", trace.get("logs") or "Keine passenden Meldungen vorhanden."]
-        if trace.get("log_error"):
-            lines.append("Protokollfehler: " + trace["log_error"])
-        return "\n".join(lines)[:10000]
-
-    async def diagnosis(self):
-        try:
-            await diagnose_saved(self, notify=False)
-        except HomeAssistantError as exc:
-            csv_text = "CSV-Diagnose: " + str(exc)
-        else:
-            data = await self.store.async_load() or {}
-            csv_text = data.get("csv_diagnosis_text", "")
-        data = await self.store.async_load() or {}
-        original = data.get("native_original") or {}
-        staged = data.get("staged") or {}
-        broadcast = broadcast_diagnostic(data)
-        legacy = "Original: " + original.get("name", "nicht vorhanden") + "\nSoll-Datei: " + staged.get("path", "nicht vorhanden") + "\n\n" + csv_text + "\n\n" + self.trace_text(data.get("import_trace"))
-        self.notify((broadcast + "\n\n" if broadcast else "") + legacy)
 
     async def open_import(self, *, work_store=None):
         store = work_store if work_store is not None else self.store
