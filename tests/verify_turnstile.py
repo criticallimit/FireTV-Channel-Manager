@@ -20,6 +20,46 @@ from fcm_rest_test import turnstile as rest
 
 async def main():
     original = rest.request
+    original_certificate = rest.discover_certificate
+    original_session = rest.async_get_clientsession
+
+    class Activation:
+        status = 200
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            pass
+        def release(self):
+            pass
+
+    rest.async_get_clientsession = lambda hass: types.SimpleNamespace(post=lambda *a, **k: Activation())
+    rest.discover_certificate = AsyncMock(return_value="a"*64)
+    rest.request = AsyncMock(return_value=(200, None))
+    assert await rest.start_pairing(None, "192.168.1.2") == "a"*64
+    rest.request.assert_awaited_once_with(None, "192.168.1.2", "a"*64, "POST", rest.DISPLAY,
+                                        body={"friendlyName": "Home Assistant Fire TV Manager"})
+
+    async def expect_pairing_error(code):
+        try:
+            await rest.start_pairing(None, "192.168.1.2")
+        except rest.PairingError as exc:
+            assert exc.code == code, (exc.code, code)
+        else:
+            raise AssertionError("Pairing failure not reported")
+
+    rest.discover_certificate = AsyncMock(side_effect=RuntimeError("TLS failed"))
+    await expect_pairing_error("turnstile_tls")
+    rest.discover_certificate = AsyncMock(return_value="a"*64)
+    for status in (401, 403, 404, 503, 500):
+        rest.request = AsyncMock(return_value=(status, None))
+        await expect_pairing_error("turnstile_pin_http_" + str(status) if status != 500 else "turnstile_pin_rejected")
+    rest.request = AsyncMock(side_effect=rest.NotSent("certificate mismatch"))
+    await expect_pairing_error("turnstile_pin_connect")
+    rest.request = AsyncMock(side_effect=RuntimeError("timeout"))
+    await expect_pairing_error("turnstile_pin_request")
+    rest.discover_certificate = original_certificate
+    rest.async_get_clientsession = original_session
+    rest.request = original
     calls = []
     async def request(hass, host, fingerprint, method, path, **kwargs):
         calls.append((method, path, kwargs))
@@ -58,6 +98,51 @@ async def main():
         raise rest.NotSent("connect")
     rest.request = not_sent
     assert not await rest.send_command(None, entry, "sleep")
+    # Only a definite pre-dispatch connection failure may activate DIAL.
+    original_wake = rest.wake_via_dial
+    original_sleep = rest.asyncio.sleep
+    try:
+        rest.asyncio.sleep = AsyncMock()
+        rest.wake_via_dial = AsyncMock(return_value=True)
+        rest.request = AsyncMock(side_effect=[rest.ServiceUnavailable("connect"), (200, None)])
+        assert await rest.send_command(None, entry, "volume_up")
+        assert rest.request.await_count == 2
+        rest.wake_via_dial.assert_awaited_once_with(None, entry)
+        for failure in (rest.NotSent("certificate mismatch"), rest.ServiceUnavailable("connect")):
+            rest.wake_via_dial.reset_mock()
+            rest.request = AsyncMock(side_effect=failure)
+            assert not await rest.send_command(None, entry, "sleep")
+            rest.wake_via_dial.assert_not_awaited()
+            assert rest.request.await_count == 1
+        rest.request = AsyncMock(side_effect=rest.NotSent("certificate mismatch"))
+        assert not await rest.send_command(None, entry, "mute")
+        rest.wake_via_dial.assert_not_awaited()
+        rest.request = AsyncMock(side_effect=rest.ServiceUnavailable("connect"))
+        rest.wake_via_dial.return_value = False
+        assert not await rest.send_command(None, entry, "mute")
+        assert rest.request.await_count == 1
+        rest.wake_via_dial.return_value = True
+        rest.request = AsyncMock(side_effect=rest.ServiceUnavailable("connect"))
+        assert not await rest.send_command(None, entry, "mute")
+        assert rest.request.await_count == 2
+        for status in (401, 403, 404, 405, 501):
+            rest.wake_via_dial.reset_mock()
+            rest.request = AsyncMock(return_value=(status, None))
+            assert not await rest.send_command(None, entry, "mute")
+            rest.wake_via_dial.assert_not_awaited()
+            assert rest.request.await_count == 1
+        rest.request = AsyncMock(side_effect=RuntimeError("ambiguous delivery"))
+        try:
+            await rest.send_command(None, entry, "mute")
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("ambiguous delivery swallowed")
+        rest.wake_via_dial.assert_not_awaited()
+        assert rest.request.await_count == 1
+    finally:
+        rest.wake_via_dial = original_wake
+        rest.asyncio.sleep = original_sleep
     rest.request = original
     for method, route in (("POST", "/other"), ("GET", "/v1/FireTV/status"),
                           ("GET", "/v1/FireTV/properties"), ("GET", rest.VERIFY)):

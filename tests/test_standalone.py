@@ -43,8 +43,8 @@ class Flow:
     def async_create_entry(self, **kwargs):
         return {"type": "create", **kwargs}
 
-    def async_update_reload_and_abort(self, entry, *, data):
-        return {"type": "updated", "entry_id": entry.entry_id, "data": data}
+    def async_update_reload_and_abort(self, entry, *, data, options=None):
+        return {"type": "updated", "entry_id": entry.entry_id, "data": data, "options": options}
 
 
 ha_config = types.ModuleType("homeassistant.config_entries")
@@ -93,13 +93,15 @@ class StandaloneTests(unittest.IsolatedAsyncioTestCase):
             adb.return_value.discover = AsyncMock(return_value=info)
             adb.return_value.close = AsyncMock()
             result = await flow.async_step_user({"host": info["host"]})
+            self.assertEqual(result["step_id"], "pairing")
+            result = await flow.async_step_pairing({"pair": False})
             self.assertEqual(result["data"], info)
             self.assertEqual(flow.unique_id, "mac:" + info["mac"])
             adb.return_value.close.assert_awaited_once()
 
     async def test_reconfigure_preserves_entry_id_and_blocks_different_device(self):
         flow = self.flow()
-        old = types.SimpleNamespace(entry_id="preserved", data={"entity_id": "media_player.old"})
+        old = types.SimpleNamespace(entry_id="preserved", data={"entity_id": "media_player.old"}, options={"existing": True})
         flow.entries = [old]
         form = await flow._setup_ip(None, old)
         self.assertEqual(form["data_schema"]({})["host"], "192.168.1.20")
@@ -108,7 +110,10 @@ class StandaloneTests(unittest.IsolatedAsyncioTestCase):
             adb.return_value.discover = AsyncMock(return_value=info)
             adb.return_value.close = AsyncMock()
             result = await flow._setup_ip({"host": info["host"]}, old)
+            self.assertEqual(result["step_id"], "pairing")
+            result = await flow.async_step_pairing({"pair": False})
             self.assertEqual(result["entry_id"], "preserved")
+            self.assertEqual(result["options"], {"existing": True})
             self.assertNotIn("entity_id", result["data"])
             bad = await flow._setup_ip({"host": "192.168.1.99"}, old)
             self.assertEqual(bad["errors"]["base"], "different_device")
@@ -122,18 +127,38 @@ class StandaloneTests(unittest.IsolatedAsyncioTestCase):
             adb.return_value.discover = AsyncMock(return_value=info)
             adb.return_value.close = AsyncMock()
             result = await flow.async_step_user({"host": info["host"], "wake_mac": "02:AA:BB:CC:DD:EE"})
+            self.assertEqual(result["step_id"], "pairing")
+            result = await flow.async_step_pairing({"pair": False})
             self.assertEqual(result["data"]["wake_mac"], "02:aa:bb:cc:dd:ee")
             self.assertEqual(result["data"]["mac"], info["mac"])
             self.assertEqual(flow.unique_id, "mac:" + info["mac"])
             self.assertNotIn("wake_mac", info)
-            old = types.SimpleNamespace(entry_id="preserved", data=result["data"])
+            old = types.SimpleNamespace(entry_id="preserved", data=result["data"], options={})
             flow.entries = [old]
             form = await flow._setup_ip(None, old)
             self.assertEqual(form["data_schema"]({})["wake_mac"], "02:aa:bb:cc:dd:ee")
             reset = await flow._setup_ip({"host": info["host"], "wake_mac": ""}, old)
+            self.assertEqual(reset["step_id"], "pairing")
+            reset = await flow.async_step_pairing({"pair": False})
             self.assertEqual(reset["entry_id"], "preserved")
             self.assertNotIn("wake_mac", reset["data"])
             self.assertEqual(reset["data"]["mac"], info["mac"])
+
+    async def test_initial_setup_pairs_before_creating_entry(self):
+        flow = self.flow()
+        info = {"host": "192.168.1.20", "mac": "02:11:22:33:44:55"}
+        pairing = {"host": info["host"], "fingerprint": "a"*64, "token": "fixture"}
+        with patch("fcm_standalone.config_flow.DirectADB") as adb, patch("fcm_standalone.config_flow.start_pairing", new_callable=AsyncMock) as start, patch("fcm_standalone.config_flow.finish_pairing", new_callable=AsyncMock) as finish:
+            adb.return_value.discover = AsyncMock(return_value=info)
+            adb.return_value.close = AsyncMock()
+            start.return_value = pairing["fingerprint"]
+            finish.return_value = pairing
+            self.assertEqual((await flow.async_step_user({"host": info["host"]}))["step_id"], "pairing")
+            self.assertEqual((await flow.async_step_pairing({"pair": True}))["step_id"], "pairing_pin")
+            result = await flow.async_step_pairing_pin({"pin": "0123"})
+            self.assertEqual(result["data"], info)
+            self.assertEqual(result["options"], {"turnstile_pairing": pairing})
+            finish.assert_awaited_once_with(flow.hass, info["host"], "a"*64, "0123")
 
     async def test_invalid_manual_mac_does_not_connect(self):
         flow = self.flow()

@@ -3,7 +3,7 @@ from homeassistant import config_entries
 from homeassistant.helpers import entity_registry
 from homeassistant.exceptions import HomeAssistantError
 from .transport import DirectADB, validated_host, normalize_mac
-from .turnstile import OPTION, start_pairing, finish_pairing
+from .turnstile import OPTION, PairingError, start_pairing, finish_pairing
 
 
 class ConfigFlow(config_entries.ConfigFlow, domain="firetv_channel_manager"):
@@ -66,11 +66,15 @@ class ConfigFlow(config_entries.ConfigFlow, domain="firetv_channel_manager"):
                         else:
                             if old_mac and not mac:
                                 info["mac"] = old_mac
-                            return self.async_update_reload_and_abort(entry, data=info)
+                            self._pending_info = info
+                            self._pending_entry = entry
+                            return await self.async_step_pairing()
                     else:
                         await self.async_set_unique_id("mac:" + mac if mac else "ip:" + host)
                         self._abort_if_unique_id_configured()
-                        return self.async_create_entry(title="Smart TV Manager for Amazon Fire TV", data=info)
+                        self._pending_info = info
+                        self._pending_entry = None
+                        return await self.async_step_pairing()
         return self._show_ip_form(user_input, entry, errors)
 
     def _show_ip_form(self, user_input, entry, errors):
@@ -88,6 +92,56 @@ class ConfigFlow(config_entries.ConfigFlow, domain="firetv_channel_manager"):
     async def async_step_user(self, user_input=None):
         return await self._setup_ip(user_input)
 
+    def _finish_setup(self, pairing=None):
+        """Commit connection settings only after successful pairing or explicit skip."""
+        entry = self._pending_entry
+        if entry is None:
+            return self.async_create_entry(
+                title="Smart TV Manager for Amazon Fire TV",
+                data=self._pending_info, options={OPTION: pairing} if pairing else {})
+        options = dict(entry.options)
+        if pairing is not None:
+            options[OPTION] = pairing
+        elif (options.get(OPTION) or {}).get("host") != self._pending_info["host"]:
+            # An authorization is bound to the exact host; never reuse it at a new IP.
+            options.pop(OPTION, None)
+        return self.async_update_reload_and_abort(
+            entry, data=self._pending_info, options=options)
+
+    async def async_step_pairing(self, user_input=None):
+        """Continue initial setup or reconfiguration with explicit PIN pairing."""
+        errors = {}
+        if user_input is not None:
+            if not user_input["pair"]:
+                return self._finish_setup()
+            try:
+                self._fingerprint = await start_pairing(self.hass, self._pending_info["host"])
+            except PairingError as exc:
+                errors["base"] = exc.code
+            except HomeAssistantError:
+                errors["base"] = "turnstile_connect"
+            else:
+                return await self.async_step_pairing_pin()
+        existing = self._pending_entry
+        saved = (existing.options.get(OPTION) or {}) if existing else {}
+        already_paired = (saved.get("host") == self._pending_info["host"]
+                          and bool(saved.get("token")) and bool(saved.get("fingerprint")))
+        return self.async_show_form(step_id="pairing",
+            data_schema=vol.Schema({vol.Required("pair", default=not already_paired): bool}), errors=errors)
+
+    async def async_step_pairing_pin(self, user_input=None):
+        errors = {}
+        if user_input is not None:
+            try:
+                pairing = await finish_pairing(self.hass, self._pending_info["host"],
+                                               self._fingerprint, user_input["pin"])
+            except HomeAssistantError:
+                errors["base"] = "turnstile_pin"
+            else:
+                return self._finish_setup(pairing)
+        return self.async_show_form(step_id="pairing_pin",
+            data_schema=vol.Schema({vol.Required("pin"): str}), errors=errors)
+
     async def async_step_reconfigure(self, user_input=None):
         return await self._setup_ip(user_input, self._get_reconfigure_entry())
 
@@ -102,6 +156,8 @@ class TurnstileOptionsFlow(config_entries.OptionsFlow):
                 try:
                     self._fingerprint = await start_pairing(self.hass, self.config_entry.data.get("host"))
                     return await self.async_step_pin()
+                except PairingError as exc:
+                    errors["base"] = exc.code
                 except HomeAssistantError:
                     errors["base"] = "turnstile_connect"
             else:

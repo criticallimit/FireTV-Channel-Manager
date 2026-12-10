@@ -16,13 +16,37 @@
           "host": "IP-Adresse",
           "wake_mac": "Wake-on-LAN-MAC-Adresse (optional)"
         }
+      },
+      "pairing": {
+        "title": "TV-Fernbedienung koppeln",
+        "description": "PIN am Fernseher anfordern, um Lautstärke und Stummschaltung zu steuern. Ohne Kopplung bleiben ADB-Funktionen verfügbar.",
+        "data": {
+          "pair": "PIN anfordern"
+        }
+      },
+      "pairing_pin": {
+        "title": "PIN bestätigen",
+        "description": "Vierstelligen Code vom Fernseher eingeben.",
+        "data": {
+          "pin": "PIN"
+        }
       }
     },
     "error": {
       "invalid_ip": "Bitte eine gültige IPv4-Adresse eingeben.",
       "cannot_connect": "ADB-Verbindung fehlgeschlagen. IP-Adresse, ADB-Debugging und Autorisierung am TV prüfen.",
       "different_device": "Die IP-Adresse gehört möglicherweise zu einem anderen Fernseher. Bestehende Sicherungen werden nicht übertragen.",
-      "invalid_mac": "Bitte eine gültige Unicast-MAC-Adresse eingeben (z. B. 02:11:22:33:44:55)."
+      "invalid_mac": "Bitte eine gültige Unicast-MAC-Adresse eingeben (z. B. 02:11:22:33:44:55).",
+      "turnstile_connect": "HTTPS-Kopplung nicht erreichbar. Fernseher einschalten und erneut versuchen.",
+      "turnstile_pin": "PIN oder HTTPS-Verbindung nicht bestätigt. Bei abgelaufener PIN Einrichtung neu starten.",
+      "turnstile_tls": "HTTPS-Verbindung zu Port 8080 fehlgeschlagen (TLS).",
+      "turnstile_pin_connect": "HTTPS-Verbindung vor der PIN-Anforderung fehlgeschlagen.",
+      "turnstile_pin_request": "PIN-Anforderung nicht bestätigt.",
+      "turnstile_pin_http_401": "PIN-Anforderung abgelehnt (HTTP 401).",
+      "turnstile_pin_http_403": "PIN-Anforderung verboten (HTTP 403).",
+      "turnstile_pin_http_404": "PIN-Schnittstelle nicht verfügbar (HTTP 404).",
+      "turnstile_pin_http_503": "Fernbedienungsdienst nicht verfügbar (HTTP 503).",
+      "turnstile_pin_rejected": "Fernseher hat die PIN-Anforderung abgelehnt."
     },
     "abort": {
       "already_configured": "Gerät bereits eingerichtet.",
@@ -48,7 +72,15 @@
     },
     "error": {
       "turnstile_connect": "HTTPS-Kopplung nicht erreichbar. Fernseher einschalten und erneut versuchen.",
-      "turnstile_pin": "PIN oder HTTPS-Verbindung nicht bestätigt. Bei abgelaufener PIN Einrichtung neu starten."
+      "turnstile_pin": "PIN oder HTTPS-Verbindung nicht bestätigt. Bei abgelaufener PIN Einrichtung neu starten.",
+      "turnstile_tls": "HTTPS-Verbindung zu Port 8080 fehlgeschlagen (TLS).",
+      "turnstile_pin_connect": "HTTPS-Verbindung vor der PIN-Anforderung fehlgeschlagen.",
+      "turnstile_pin_request": "PIN-Anforderung nicht bestätigt.",
+      "turnstile_pin_http_401": "PIN-Anforderung abgelehnt (HTTP 401).",
+      "turnstile_pin_http_403": "PIN-Anforderung verboten (HTTP 403).",
+      "turnstile_pin_http_404": "PIN-Schnittstelle nicht verfügbar (HTTP 404).",
+      "turnstile_pin_http_503": "Fernbedienungsdienst nicht verfügbar (HTTP 503).",
+      "turnstile_pin_rejected": "Fernseher hat die PIN-Anforderung abgelehnt."
     }
   }
 }
