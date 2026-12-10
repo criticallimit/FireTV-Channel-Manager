@@ -96,3 +96,7 @@ Extends `firetv_channel_manager.usb_status` with read-only adopted-storage diagn
 ## 1.2.8
 
 Support the Xiaomi virtual disk layout when the kernel loop backing-file attribute cannot be read. Require exact live Android storage metadata (Virtual label, 512 MiB size, /sys/virtual path and matching private volume identity); contradictory backing-file evidence blocks conversion. Recheck live storage metadata and inventory immediately before partitioning. Explicit UUID and data-loss acceptance remain mandatory. No claim that the private disk is empty. The shell guard is tested with simulated storage commands; physical conversion remains unverified.
+
+## 1.2.9
+
+Adds a locally bundled Home Assistant management panel with a shared operation dialog, live maintenance status, USB preflight and explicit UUID-bound confirmation before private virtual disk conversion. Existing service and entity controls remain available. Persistent notifications remain a fallback if panel registration fails. Browser tests exercise the real JavaScript component against simulated Home Assistant responses; complete live frontend registration and physical-device synchronization are not established by those tests.
