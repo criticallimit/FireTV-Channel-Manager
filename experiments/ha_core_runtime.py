@@ -217,6 +217,34 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(tv.keys, 1)
             self.assertTrue(transport.event_capable)
 
+
+    async def test_inventory_timeout_restores_event_stream_without_replay(self):
+        from fcm_ha_core.inventory import inspect_channel_overview
+        from homeassistant.exceptions import HomeAssistantError
+        async with session() as (hass, entry, tv, transport, c, changes, calls):
+            await eventually(lambda: c.event_policy.ready and c.event_refresh.task is not None
+                             and c.event_refresh.task.done())
+            manager = c.manager
+            async def read(m):
+                self.assertTrue(m.lock.locked())
+                self.assertTrue(transport.maintenance_active)
+                self.assertIsNone(transport.event_stream)
+                self.assertFalse(transport.event_capable)
+                tv.stall_on_key = True
+                await m.command("input keyevent 166 && echo SENT")
+            with patch("fcm_ha_core.inventory.read_broadcast_overview", side_effect=read) as probe:
+                with self.assertRaisesRegex(HomeAssistantError, "TcpTimeoutException"):
+                    await inspect_channel_overview(manager)
+                self.assertEqual(probe.await_count, 1)
+            self.assertEqual(tv.keys, 1)
+            self.assertFalse(transport.maintenance_active)
+            self.assertFalse(manager.lock.locked())
+            tv.stall_on_key = False
+            await eventually(lambda: c.event_policy.ready and c.event_refresh.task is not None
+                             and c.event_refresh.task.done())
+            self.assertTrue(transport.event_capable)
+            self.assertEqual(tv.keys, 1)
+
     async def test_real_service_registry_keeps_maintenance_without_retired_diagnostics(self):
         # Load the actual package entry point from the same directory as the
         # Core-tested coordinator (including when testing the release ZIP).
