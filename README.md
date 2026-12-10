@@ -84,3 +84,7 @@ Avoid redundant queued control-confirmation reads when an event-triggered snapsh
 ## 1.2.5
 
 Reuse a completed regular playback snapshot when it confirms a queued control request. The simulated overlap now requires one snapshot instead of two; subsequent independent native events remain confirmed separately. Safety intervals, EPG and key dispatch remain unchanged. Passed 124 standard tests and 16 HA Core scenarios. Physical device traffic is not measured.
+
+## 1.2.6
+
+Adds on-demand `firetv_channel_manager.usb_status` and `firetv_channel_manager.usb_create` actions. Creation enables Android's virtual disk only if no existing disk or public volume is detected and the setting is disabled or unset. It does not partition, format, reset or automatically repeat an uncertain activation. The response distinguishes an existing public volume, activation with confirmed mount, and unconfirmed mount. No new background polling. Physical Xiaomi mount behavior remains unverified.
