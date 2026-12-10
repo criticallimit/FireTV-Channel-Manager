@@ -18,6 +18,14 @@ COMMANDS = frozenset(("volume_up", "volume_down", "mute", "sleep"))
 COMMAND_PATHS = frozenset("/v1/FireTV?action=" + action for action in COMMANDS)
 
 
+class PairingError(HomeAssistantError):
+    """Safe, translated pairing failure stage; never includes credentials."""
+
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
 class NotSent(HomeAssistantError):
     """Connection failed before sending a command; ADB fallback is safe."""
 MAX_RESPONSE = 65536
@@ -103,11 +111,19 @@ async def start_pairing(hass, host):
             response.release()
     except (aiohttp.ClientError, OSError, TimeoutError):
         pass
-    fingerprint = await discover_certificate(host)
-    status, _ = await request(hass, host, fingerprint, "POST", DISPLAY,
-                              body={"friendlyName": "Home Assistant Fire TV Manager"})
+    try:
+        fingerprint = await discover_certificate(host)
+    except HomeAssistantError:
+        raise PairingError("turnstile_tls") from None
+    try:
+        status, _ = await request(hass, host, fingerprint, "POST", DISPLAY,
+                                  body={"friendlyName": "Home Assistant Fire TV Manager"})
+    except NotSent:
+        raise PairingError("turnstile_pin_connect") from None
+    except HomeAssistantError:
+        raise PairingError("turnstile_pin_request") from None
     if not 200 <= status < 300:
-        raise HomeAssistantError(f"PIN request rejected: HTTP {status}.")
+        raise PairingError("turnstile_pin_http_" + str(status) if status in (401, 403, 404, 503) else "turnstile_pin_rejected")
     return fingerprint
 
 
