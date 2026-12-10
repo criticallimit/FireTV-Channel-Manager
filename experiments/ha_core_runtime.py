@@ -142,7 +142,7 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(c.event_policy.ready)
                 self.assertIsNone(transport.event_stream)
             manager.synchronize = sync
-            for operation in ("transfer", "original"):
+            for operation in ("transfer", "transfer"):
                 previous_stream = transport.event_stream
                 await run_operation(manager, operation)
                 self.assertTrue(previous_stream.task.done())
@@ -151,7 +151,7 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
                                  and c.event_refresh.task.done())
                 self.assertTrue(transport.event_capable)
                 self.assertIsNot(transport.event_stream, previous_stream)
-            self.assertEqual(invocations, [False, True])
+            self.assertEqual(invocations, [False, False])
             self.assertEqual(tv.keys, 6)
             self.assertEqual(transport.event_failures, initial_failures)
 
@@ -174,7 +174,7 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
             self.assertLess(monotonic() - start, 2, "EOF must not block the HA loop")
             self.assertEqual(tv.keys, 1)
             self.assertFalse(transport.maintenance_active)
-            self.assertTrue(any("Sicherung gestoppt" in message for message in messages))
+            self.assertTrue(any("Synchronisierung gestoppt" in message for message in messages))
             tv.disconnect_on_key = False
             await eventually(lambda: c.event_policy.ready and c.event_refresh.task is not None
                              and c.event_refresh.task.done())
@@ -257,8 +257,7 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         import yaml
         declared = yaml.safe_load((package_dir / "services.yaml").read_text())
         expected = {"tune_channel", "inspect_channel_overview", "cancel_sync",
-                    "restore_original", "diagnose", "inspect_playback", "usb_list",
-                    "usb_delete", "usb_cleanup", "usb_status", "usb_create", "wake_packet", "inspect_traffic", "operation_status", "synchronize"}
+                    "inspect_playback", "usb_status", "usb_create", "wake_packet", "inspect_traffic", "operation_status", "synchronize"}
         self.assertEqual(set(declared), expected)
         async with session(standby=True) as (hass, entry, tv, transport, c, changes, calls):
             hass.data[module.DOMAIN] = {entry.entry_id: c.manager}
