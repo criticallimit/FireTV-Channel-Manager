@@ -118,6 +118,33 @@ async def session(*, standby=False, epg_boundary=None):
 
 
 class CoreTests(unittest.IsolatedAsyncioTestCase):
+    async def test_real_config_flow_pairing_contract(self):
+        from fcm_ha_core.config_flow import ConfigFlow
+        from homeassistant.data_entry_flow import FlowResultType
+        with TemporaryDirectory() as directory:
+            hass = HomeAssistant(directory)
+            flow = ConfigFlow()
+            flow.hass = hass
+            flow.context = {"source": "user"}
+            flow.flow_id = "pairing-test"
+            info = {"host": "192.168.1.20", "mac": "02:11:22:33:44:55"}
+            pairing = {"host": info["host"], "fingerprint": "a"*64, "token": "fixture"}
+            flow._pending_info = info
+            flow._pending_entry = None
+            with patch("fcm_ha_core.config_flow.start_pairing", new_callable=AsyncMock) as start, patch("fcm_ha_core.config_flow.finish_pairing", new_callable=AsyncMock) as finish:
+                start.return_value = pairing["fingerprint"]
+                finish.return_value = pairing
+                form = await flow.async_step_pairing()
+                self.assertEqual(form["type"], FlowResultType.FORM)
+                self.assertEqual(form["step_id"], "pairing")
+                form = await flow.async_step_pairing({"pair": True})
+                self.assertEqual(form["step_id"], "pairing_pin")
+                result = await flow.async_step_pairing_pin({"pin": "0123"})
+                self.assertEqual(result["type"], FlowResultType.CREATE_ENTRY)
+                self.assertEqual(result["data"], info)
+                self.assertEqual(result["options"], {"turnstile_pairing": pairing})
+                finish.assert_awaited_once_with(hass, info["host"], "a"*64, "0123")
+
     async def test_sync_and_restore_isolate_maintenance_and_resume_events(self):
         async with session() as (hass, entry, tv, transport, c, changes, calls):
             await eventually(lambda: c.event_policy.ready and c.event_refresh.task is not None
