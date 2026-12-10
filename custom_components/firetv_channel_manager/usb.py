@@ -329,3 +329,46 @@ async def usb_provision(manager, *, create=False, confirm_uuid=None, accept_data
             if report["mounted_public"]:
                 return {**report, "changed": True, "status": "mounted"}
         return {**report, "changed": True, "status": "enabled_mount_unconfirmed"}
+
+
+async def ensure_sync_storage(manager):
+    """Prepare storage within the existing exclusive synchronization operation.
+
+    Never convert a pre-existing private volume without explicit consent.
+    """
+    def cancelled():
+        if getattr(manager, "cancel", False):
+            raise HomeAssistantError("Synchronisierung abgebrochen.")
+
+    cancelled()
+    report = await storage_status(manager)
+    created = False
+    if not report["mounted_public"]:
+        if report["disks"] or report["virtual_enabled"] not in ("", "0", "false"):
+            raise HomeAssistantError(
+                "USB-Speicher nicht öffentlich eingebunden. USB-Speicherstatus prüfen; "
+                "eine bestehende private Partition darf nur ausdrücklich bestätigt umgewandelt werden.")
+        if any(line.startswith(("public:", "private:")) for line in report["volumes"].splitlines()):
+            raise HomeAssistantError("Vorhandene Partition erkannt. Keine automatische Änderung.")
+        cancelled()
+        raw = await manager.command(
+            'test -z "$(sm list-disks)" && sm set-virtual-disk true && echo FCM_STORAGE_OK')
+        if raw.strip() != "FCM_STORAGE_OK":
+            raise HomeAssistantError("USB-Aktivierung nicht bestätigt. Keine Wiederholung.")
+        created = True
+        for _ in range(10):
+            await asyncio.sleep(1)
+            cancelled()
+            report = await storage_status(manager)
+            if report["mounted_public"] or any(line.startswith("private:") for line in report["volumes"].splitlines()):
+                break
+    if len(report["mounted_public"]) != 1:
+        raise HomeAssistantError("Kein eindeutig eingebundener öffentlicher USB-Speicher. "
+                                 "USB-Speicherstatus prüfen; keine automatische Formatierung.")
+    root = "/storage/" + report["mounted_public"][0]
+    cancelled()
+    raw = await manager.command(
+        f"test -d {shlex.quote(root)} && test -w {shlex.quote(root)} && echo FCM_STORAGE_OK")
+    if raw.strip() != "FCM_STORAGE_OK":
+        raise HomeAssistantError("USB-Speicher nicht beschreibbar. Keine Sender verändert.")
+    return {"volume": root, "created": created}
