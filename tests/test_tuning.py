@@ -355,6 +355,36 @@ class BroadcastOverviewTests(unittest.IsolatedAsyncioTestCase):
                          ["Live-TV", "Sender hinzufügen und verwalten"])
 
 
+
+    async def test_inventory_isolates_events_and_restores_on_success_or_failure(self):
+        import asyncio
+        from unittest.mock import AsyncMock, Mock, patch
+        from fcm_test.inventory import inspect_channel_overview
+        for fail in (False, True):
+            order = []
+            manager = types.SimpleNamespace(lock=asyncio.Lock(), cancel=False,
+                transport=types.SimpleNamespace(
+                    begin_maintenance=AsyncMock(side_effect=lambda: order.append("begin")),
+                    end_maintenance=Mock(side_effect=lambda: order.append("end"))),
+                traffic_coordinator=types.SimpleNamespace(
+                    suspend_for_maintenance=Mock(side_effect=lambda: order.append("suspend")),
+                    resume_after_maintenance=Mock(side_effect=lambda: order.append("resume"))))
+            async def read(m):
+                self.assertTrue(m.lock.locked())
+                order.append("read")
+                if fail:
+                    raise RuntimeError("TcpTimeoutException")
+                return {"broadcast_count": 1049}
+            with patch("fcm_test.inventory.read_broadcast_overview", side_effect=read) as mock:
+                if fail:
+                    with self.assertRaises(RuntimeError):
+                        await inspect_channel_overview(manager)
+                else:
+                    self.assertEqual(await inspect_channel_overview(manager), {"broadcast_count":1049})
+                self.assertEqual(mock.await_count, 1)
+            self.assertEqual(order, ["begin","suspend","read","end","resume"])
+            self.assertFalse(manager.lock.locked())
+
     def test_preflight_stops_partial_sync_before_native_writes(self):
         from fcm_test.inventory import parse_channel_overview, require_verified_sync_groups
         result = parse_channel_overview(self.overview())
