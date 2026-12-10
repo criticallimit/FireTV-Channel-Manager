@@ -1755,3 +1755,84 @@ class VirtualUSBTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(RuntimeError):
             await usb_provision(m, create=True, confirm_uuid=uuid, accept_data_loss=True)
         self.assertEqual(sum("sm partition" in c.args[0] for c in m.command.await_args_list), 1)
+
+
+    def xiaomi_mount_report(self):
+        uuid = "c9a252c2-385b-49cb-a609-07a96576ef4c"
+        return {"virtual_enabled":"true", "disks":"disk:7,8",
+                "private_uuids":[uuid],
+                "volumes":"private mounted null\nemulated;0 mounted null\nprivate:7,10 mounted "+uuid+"\nemulated:7,10;0 unmounted null",
+                "mount_details":("Disks:\n  DiskInfo{disk:7,8}:\n"
+                    "    flags=ADOPTABLE|SD size=536870912 label=Virtual \n"
+                    "    sysPath=/sys/virtual \n\nVolumes:\n"
+                    "  VolumeInfo{emulated;0}:\n"
+                    "    type=EMULATED diskId=null partGuid= mountFlags=PRIMARY|VISIBLE mountUserId=0 state=MOUNTED \n"
+                    "    fsType=null fsUuid=null fsLabel=null \n"
+                    "    path=/storage/emulated internalPath=/data/media \n"
+                    "  VolumeInfo{private:7,10}:\n"
+                    "    type=PRIVATE diskId=disk:7,8 partGuid=CD7E47FD-B95E-4CD8-A7F8-93B87621BA90 mountFlags=0 mountUserId=-1 state=MOUNTED \n"
+                    "    fsType=f2fs fsUuid="+uuid+" fsLabel= \n"
+                    "    path=/mnt/expand/"+uuid+" internalPath=null \n"
+                    "  VolumeInfo{emulated:7,10;0}:\n"
+                    "    type=EMULATED diskId=null partGuid= mountFlags=0 mountUserId=0 state=UNMOUNTED \n"
+                    "    fsType=null fsUuid=null fsLabel=null \n"
+                    "    path=null internalPath=null \n\nRecords:\n"
+                    "  VolumeRecord:\n    type=PUBLIC fsUuid=FBEB-1A16 partGuid= \n"
+                    "\nPrimary storage UUID: null")}
+
+    def test_xiaomi_virtual_mount_identity_actual_layout(self):
+        from fcm_test.usb import virtual_mount_identity
+        self.assertTrue(virtual_mount_identity(self.xiaomi_mount_report()))
+
+    def test_xiaomi_virtual_mount_identity_rejects_mismatch(self):
+        from fcm_test.usb import virtual_mount_identity
+        for old,new in (("label=Virtual","label=USB"),("size=536870912","size=536870913"),
+                        ("sysPath=/sys/virtual","sysPath=/sys/physical"),
+                        ("type=PRIVATE diskId=disk:7,8","type=PRIVATE diskId=disk:8,0"),
+                        ("fsUuid=c9a252c2","fsUuid=00000000")):
+            report = self.xiaomi_mount_report()
+            report["mount_details"] = report["mount_details"].replace(old,new)
+            self.assertFalse(virtual_mount_identity(report), old)
+        report = self.xiaomi_mount_report()
+        report["disks"] += "\ndisk:8,0"
+        self.assertFalse(virtual_mount_identity(report))
+
+    async def test_xiaomi_fallback_conversion_checks_live_dump(self):
+        import asyncio
+        from unittest.mock import AsyncMock, patch
+        from fcm_test.usb import usb_provision
+        report = self.xiaomi_mount_report()
+        uuid = report["private_uuids"][0]
+        converted = False
+        async def command(cmd):
+            nonlocal converted
+            if cmd.startswith("getprop "):
+                value = "true"
+            elif cmd.startswith("sm list-disks"):
+                value = report["disks"]
+            elif cmd.startswith("sm list-volumes"):
+                value = "private mounted null\npublic:7,9 mounted ABCD-1234" if converted else report["volumes"]
+            elif cmd.startswith("sm get-primary"):
+                value = "null"
+            elif cmd.startswith("pm list packages"):
+                value = "package:/data/app/example/base.apk=example"
+            elif cmd.startswith("dumpsys mount"):
+                value = report["mount_details"]
+            elif cmd.startswith("cat /sys/dev/block/"):
+                return "Permission denied"
+            elif "sm partition" in cmd:
+                self.assertIn("dumpsys mount",cmd)
+                self.assertIn("sm list-volumes all",cmd)
+                self.assertIn("sm partition disk:7,8 public",cmd)
+                converted = True
+                return "FCM_STORAGE_OK"
+            elif cmd.startswith("test -d /storage/ABCD-1234"):
+                return "FCM_STORAGE_OK"
+            else:
+                raise AssertionError(cmd)
+            return value + "\nFCM_STORAGE_OK"
+        m = types.SimpleNamespace(lock=asyncio.Lock(),command=AsyncMock(side_effect=command))
+        with patch("fcm_test.usb.asyncio.sleep",new_callable=AsyncMock):
+            result = await usb_provision(m,create=True,confirm_uuid=uuid,accept_data_loss=True)
+        self.assertEqual(result["status"],"converted")
+        self.assertEqual(sum("sm partition" in c.args[0] for c in m.command.await_args_list),1)
