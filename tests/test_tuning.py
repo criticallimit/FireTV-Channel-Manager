@@ -1518,3 +1518,79 @@ class ControlFollowupTests(unittest.IsolatedAsyncioTestCase):
         manager.command.assert_not_awaited()
         await press_remote_key(manager,"channel_up")
         manager.channel_followup.assert_called_once_with(kind="channel_up")
+
+
+class VirtualUSBTests(unittest.IsolatedAsyncioTestCase):
+    def manager(self, states, activation="FCM_STORAGE_OK"):
+        import asyncio
+        from unittest.mock import AsyncMock
+        states = iter(states)
+        current = None
+        async def command(cmd):
+            nonlocal current
+            if cmd.startswith("getprop "):
+                current = next(states)
+                value = current[0]
+            elif cmd.startswith("sm list-disks"):
+                value = current[1]
+            elif cmd.startswith("sm list-volumes"):
+                value = current[2]
+            elif cmd == "sm set-virtual-disk true && echo FCM_STORAGE_OK":
+                return activation
+            else:
+                raise AssertionError(cmd)
+            return value + "\nFCM_STORAGE_OK" if value else "FCM_STORAGE_OK"
+        return types.SimpleNamespace(lock=asyncio.Lock(), command=AsyncMock(side_effect=command))
+
+    async def test_status_is_read_only(self):
+        from fcm_test.usb import usb_provision
+        m = self.manager([("true","disk:7,0","public:7,1 mounted ABCD-1234")])
+        r = await usb_provision(m)
+        self.assertEqual(r["mounted_public"],["ABCD-1234"])
+        self.assertEqual(m.command.await_count,3)
+
+    async def test_creation_once_and_mount(self):
+        from unittest.mock import AsyncMock, patch
+        from fcm_test.usb import usb_provision
+        m = self.manager([("","","private mounted null"),("true","disk:7,0","public:7,1 mounted ABCD-1234")])
+        with patch("fcm_test.usb.asyncio.sleep",new_callable=AsyncMock):
+            r = await usb_provision(m,create=True)
+        self.assertEqual(r["status"],"mounted")
+        self.assertEqual(sum("set-virtual-disk" in c.args[0] for c in m.command.await_args_list),1)
+
+    async def test_existing_public_never_changes_disk(self):
+        from fcm_test.usb import usb_provision
+        m = self.manager([("","disk:8,0","public:8,1 mounted ABCD-1234")])
+        r = await usb_provision(m,create=True)
+        self.assertFalse(r["changed"])
+        self.assertEqual(m.command.await_count,3)
+
+    async def test_existing_unmounted_disk_is_protected(self):
+        from fcm_test.usb import usb_provision
+        m = self.manager([("","disk:8,0","public:8,1 unmounted null")])
+        with self.assertRaises(RuntimeError):
+            await usb_provision(m,create=True)
+        self.assertEqual(m.command.await_count,3)
+
+    async def test_enabled_disk_not_reset(self):
+        from fcm_test.usb import usb_provision
+        m = self.manager([("true","disk:7,0","public:7,1 unmounted null")])
+        r = await usb_provision(m,create=True)
+        self.assertFalse(r["changed"])
+        self.assertEqual(m.command.await_count,3)
+
+    async def test_failed_activation_not_replayed(self):
+        from fcm_test.usb import usb_provision
+        m = self.manager([("","","private mounted null")],activation="error")
+        with self.assertRaises(RuntimeError):
+            await usb_provision(m,create=True)
+        self.assertEqual(m.command.await_count,4)
+
+    async def test_unconfirmed_mount_does_not_format(self):
+        from unittest.mock import AsyncMock, patch
+        from fcm_test.usb import usb_provision
+        m = self.manager([("","","private mounted null")]+[("true","disk:7,0","public:7,1 unmounted null")]*5)
+        with patch("fcm_test.usb.asyncio.sleep",new_callable=AsyncMock):
+            r = await usb_provision(m,create=True)
+        self.assertEqual(r["status"],"enabled_mount_unconfirmed")
+        self.assertEqual(m.command.await_count,19)
