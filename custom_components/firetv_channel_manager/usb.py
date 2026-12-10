@@ -278,8 +278,8 @@ async def convert_virtual_disk(manager, report, *, confirm_uuid, accept_data_los
             raise HomeAssistantError("Speicheridentität geändert. Keine Formatierung.")
         # Compare the live disk/volume section, not timestamps in historical records.
         live_details = latest["mount_details"].split("\nRecords:", 1)[0].rstrip()
-        identity_guard = ('test "$(dumpsys mount | sed \'/^Records:/,$d\' | sed \'$ { /^$/d; }\')" = '
-                          + shlex.quote(live_details))
+        identity_guard = ('test "$(dumpsys mount | sed \'/^Records:/,$d\' | sed \'s/[[:space:]]*$//\')" = '
+                          + shlex.quote("\n".join(line.rstrip() for line in live_details.splitlines())))
     command = (identity_guard
                + f' && test "$(sm list-disks)" = {shlex.quote(report["disks"])}'
                + f' && test "$(sm list-volumes all)" = {shlex.quote(report["volumes"])}'
