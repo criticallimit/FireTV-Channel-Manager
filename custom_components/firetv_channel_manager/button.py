@@ -68,7 +68,8 @@ class Manager:
 
     def notify(self, message):
         self.operation_status.publish(message)
-        persistent_notification.async_create(self.hass, message, title="Smart TV Manager for Amazon Fire TV", notification_id=self.notification_id)
+        if not self.hass.data.get("firetv_manager_panel_registration", {}).get("registered"):
+            persistent_notification.async_create(self.hass, message, title="Smart TV Manager for Amazon Fire TV", notification_id=self.notification_id)
 
     async def command(self, command):
         if self.transport is not None:
@@ -645,7 +646,10 @@ class USBButton(ButtonEntity):
             raise
         finally:
             if "message" in locals():
-                persistent_notification.async_create(self.manager.hass, message,
-                    title="Fire TV – USB-Dateien",
-                    notification_id=self.manager.notification_id + "_usb")
+                self.manager.operation_status.publish(message, operation="usb_" + self.kind,
+                    status="error" if "report" not in locals() else "completed")
+                if not self.manager.hass.data.get("firetv_manager_panel_registration", {}).get("registered"):
+                    persistent_notification.async_create(self.manager.hass, message,
+                        title="Fire TV – USB-Dateien",
+                        notification_id=self.manager.notification_id + "_usb")
 
