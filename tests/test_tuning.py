@@ -1836,3 +1836,71 @@ class VirtualUSBTests(unittest.IsolatedAsyncioTestCase):
             result = await usb_provision(m,create=True,confirm_uuid=uuid,accept_data_loss=True)
         self.assertEqual(result["status"],"converted")
         self.assertEqual(sum("sm partition" in c.args[0] for c in m.command.await_args_list),1)
+
+
+    async def test_xiaomi_guard_executes_in_shell_with_fake_storage_commands(self):
+        import asyncio
+        import os
+        import subprocess
+        import tempfile
+        from unittest.mock import AsyncMock, patch
+        from fcm_test.usb import usb_provision
+        report = self.xiaomi_mount_report()
+        uuid = report["private_uuids"][0]
+        captured = []
+        async def command(cmd):
+            if "sm partition" in cmd:
+                captured.append(cmd)
+                return "FCM_STORAGE_OK"
+            if cmd.startswith("getprop "):
+                value = "true"
+            elif cmd.startswith("sm list-disks"):
+                value = report["disks"]
+            elif cmd.startswith("sm list-volumes"):
+                value = ("private mounted null\npublic:7,9 mounted ABCD-1234"
+                         if captured else report["volumes"])
+            elif cmd.startswith("sm get-primary"):
+                value = "null"
+            elif cmd.startswith("pm list packages"):
+                value = "package:/data/app/example/base.apk=example"
+            elif cmd.startswith("dumpsys mount"):
+                value = report["mount_details"]
+            elif cmd.startswith("cat /sys/dev/block/"):
+                return "Permission denied"
+            elif cmd.startswith("test -d /storage/ABCD-1234"):
+                return "FCM_STORAGE_OK"
+            else:
+                raise AssertionError(cmd)
+            return value + "\nFCM_STORAGE_OK"
+        m = types.SimpleNamespace(lock=asyncio.Lock(),command=AsyncMock(side_effect=command))
+        with patch("fcm_test.usb.asyncio.sleep",new_callable=AsyncMock):
+            await usb_provision(m,create=True,confirm_uuid=uuid,accept_data_loss=True)
+        self.assertEqual(len(captured),1)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/"mount").write_text(report["mount_details"])
+            (root/"volumes").write_text(report["volumes"])
+            (root/"disks").write_text(report["disks"])
+            for name, script in {
+                "dumpsys": '#!/bin/sh\ncat "$FCM_FIXTURE/mount"\n',
+                "sm": '#!/bin/sh\ncase "$1" in\nlist-disks) cat "$FCM_FIXTURE/disks";;\nlist-volumes) cat "$FCM_FIXTURE/volumes";;\nget-primary-storage-uuid) echo null;;\npartition) test "$*" = "partition disk:7,8 public" && echo called >> "$FCM_FIXTURE/partition";;\n*) exit 1;;\nesac\n',
+            }.items():
+                file = root/name
+                file.write_text(script)
+                file.chmod(0o700)
+            env = dict(os.environ, PATH=tmp+os.pathsep+os.environ["PATH"], FCM_FIXTURE=tmp)
+            def run():
+                return subprocess.run(["sh","-c",captured[0]],env=env,capture_output=True,text=True,timeout=5)
+            good = run()
+            self.assertEqual(good.returncode,0,good.stderr)
+            self.assertEqual(good.stdout.strip(),"FCM_STORAGE_OK")
+            self.assertEqual((root/"partition").read_text(),"called\n")
+            for name, value in (("mount",report["mount_details"].replace("sysPath=/sys/virtual","sysPath=/sys/physical")),
+                                ("volumes",report["volumes"]+"\npublic:8,1 mounted ABCD-1234"),
+                                ("disks","disk:8,0")):
+                file = root/name
+                original = file.read_text()
+                file.write_text(value)
+                self.assertNotEqual(run().returncode,0)
+                self.assertEqual((root/"partition").read_text(),"called\n")
+                file.write_text(original)
