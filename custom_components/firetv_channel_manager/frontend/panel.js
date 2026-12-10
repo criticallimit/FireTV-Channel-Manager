@@ -37,8 +37,9 @@ class FireTVManagerPanel extends HTMLElement {
       b.addEventListener("click",()=>this.run(action,label));this.$("actions").append(b);
     }
     this.$("close").onclick=()=>this.$("dialog").close();
+    this.$("dialog").addEventListener("cancel",event=>{if(this.busy)event.preventDefault();});
     this.$("cancel").onclick=()=>this.cancel();
-    this.$("device").onchange=()=>{this.sequence=-1;this.refresh();};
+    this.$("device").onchange=()=>{this.pendingConversion=null;this.sequence=-1;this.refresh();};
     this.$("confirm").onclick=()=>{
       if(this.pendingConversion){
         const request=this.pendingConversion;
@@ -86,16 +87,23 @@ class FireTVManagerPanel extends HTMLElement {
   }
   async refresh(){
     if(!this.$("device").value)return;
-    try{const r=await this.call("operation_status");this.applyStatus(r.response||r);}
+    const entryId=this.$("device").value;
+    try{const r=await this.call("operation_status");if(entryId===this.$("device").value)this.applyStatus(r.response||r);}
     catch(error){this.$("notice").textContent=String(error.message||error);}
   }
   applyStatus(state){
     if(typeof state.sequence!=="number"||state.sequence<this.sequence)return;
     this.sequence=state.sequence;
+    this.lastState=state;
     const active=["running","cancelling"].includes(state.status);
     this.$("notice").textContent=state.message||"Bereit";
     for(const button of this.$("actions").children)button.disabled=active||this.busy===true;
-    if(this.operationMode && this.$("dialog").open){
+    if(active && !this.busy && !this.pendingConversion){
+      this.operationMode=true;
+      this.$("title").textContent="Laufender TV-Vorgang";
+      if(!this.$("dialog").open)this.$("dialog").showModal();
+    }
+    if(this.operationMode && this.$("dialog").open && !this.pendingConversion){
       this.$("status").textContent=state.message||"Bereit";
       this.$("result").textContent=(state.history||[]).map(x=>x.message).join("\n");
       this.$("progress").hidden=!active;
@@ -103,7 +111,7 @@ class FireTVManagerPanel extends HTMLElement {
     }
   }
   async run(action,label,confirmed=false,conversion=null){
-    if(this.busy||!this.$("device").value)return;
+    if(this.busy||!this.$("device").value||["running","cancelling"].includes(this.lastState?.status))return;
     const entryId=this.$("device").value;
     this.pendingConversion=null;
     this.$("confirm").textContent="Bereinigung bestätigen";
@@ -153,7 +161,7 @@ class FireTVManagerPanel extends HTMLElement {
         this.$("confirm").hidden=!(action==="usb_cleanup"&&!confirmed&&result.candidates?.length);
       }else await this.refresh();
     }catch(error){this.$("status").textContent=String(error.message||error);}
-    finally{this.busy=false;this.$("device").disabled=false;this.$("progress").hidden=true;this.$("cancel").hidden=true;for(const b of this.$("actions").children)b.disabled=false;}
+    finally{this.busy=false;this.$("device").disabled=false;const active=["running","cancelling"].includes(this.lastState?.status);this.$("progress").hidden=!active;this.$("cancel").hidden=!active;for(const b of this.$("actions").children)b.disabled=active;}
   }
   async cancel(){try{await this.call("cancel_sync",{},false);this.$("status").textContent="Abbruch angefordert.";}catch(error){this.$("status").textContent=String(error.message||error);}}
 }
