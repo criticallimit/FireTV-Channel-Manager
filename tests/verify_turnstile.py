@@ -20,6 +20,46 @@ from fcm_rest_test import turnstile as rest
 
 async def main():
     original = rest.request
+    original_certificate = rest.discover_certificate
+    original_session = rest.async_get_clientsession
+
+    class Activation:
+        status = 200
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            pass
+        def release(self):
+            pass
+
+    rest.async_get_clientsession = lambda hass: types.SimpleNamespace(post=lambda *a, **k: Activation())
+    rest.discover_certificate = AsyncMock(return_value="a"*64)
+    rest.request = AsyncMock(return_value=(200, None))
+    assert await rest.start_pairing(None, "192.168.1.2") == "a"*64
+    rest.request.assert_awaited_once_with(None, "192.168.1.2", "a"*64, "POST", rest.DISPLAY,
+                                        body={"friendlyName": "Home Assistant Fire TV Manager"})
+
+    async def expect_pairing_error(code):
+        try:
+            await rest.start_pairing(None, "192.168.1.2")
+        except rest.PairingError as exc:
+            assert exc.code == code, (exc.code, code)
+        else:
+            raise AssertionError("Pairing failure not reported")
+
+    rest.discover_certificate = AsyncMock(side_effect=RuntimeError("TLS failed"))
+    await expect_pairing_error("turnstile_tls")
+    rest.discover_certificate = AsyncMock(return_value="a"*64)
+    for status in (401, 403, 404, 503, 500):
+        rest.request = AsyncMock(return_value=(status, None))
+        await expect_pairing_error("turnstile_pin_http_" + str(status) if status != 500 else "turnstile_pin_rejected")
+    rest.request = AsyncMock(side_effect=rest.NotSent("certificate mismatch"))
+    await expect_pairing_error("turnstile_pin_connect")
+    rest.request = AsyncMock(side_effect=RuntimeError("timeout"))
+    await expect_pairing_error("turnstile_pin_request")
+    rest.discover_certificate = original_certificate
+    rest.async_get_clientsession = original_session
+    rest.request = original
     calls = []
     async def request(hass, host, fingerprint, method, path, **kwargs):
         calls.append((method, path, kwargs))
