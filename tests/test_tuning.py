@@ -1674,3 +1674,84 @@ class VirtualUSBTests(unittest.IsolatedAsyncioTestCase):
         r = await usb_provision(m)
         self.assertIsNone(r["virtual_disk_identity"])
         self.assertFalse(r["safe_to_format"])
+
+
+    def conversion_manager(self, *, primary="null", packages="package:/data/app/example/base.apk=example",
+                           backing="/data/misc/vold/virtual_disk", changed=False, activation="FCM_STORAGE_OK"):
+        import asyncio
+        from unittest.mock import AsyncMock
+        uuid = "c9a252c2-385b-49cb-a609-07a96576ef4c"
+        initial = "private mounted null\nprivate:7,10 mounted " + uuid
+        count = 0
+        converted = False
+        async def command(cmd):
+            nonlocal count, converted
+            if cmd.startswith("getprop "):
+                count += 1
+                value = "true"
+            elif cmd.startswith("sm list-disks"):
+                value = "disk:8,0" if changed and count > 1 else "disk:7,8"
+            elif cmd.startswith("sm list-volumes"):
+                value = "private mounted null\npublic:7,9 mounted ABCD-1234" if converted else initial
+            elif cmd.startswith("sm get-primary"):
+                value = primary
+            elif cmd.startswith("pm list packages"):
+                value = packages
+            elif cmd.startswith("dumpsys mount"):
+                value = "DiskInfo{disk:7,8}"
+            elif cmd.startswith("cat /sys/dev/block/"):
+                value = backing
+            elif "sm partition" in cmd:
+                self.assertIn("sm partition disk:7,8 public", cmd)
+                self.assertIn("/sys/dev/block/7:8/loop/backing_file", cmd)
+                converted = activation == "FCM_STORAGE_OK"
+                return activation
+            elif cmd.startswith("test -d /storage/ABCD-1234"):
+                return "FCM_STORAGE_OK"
+            else:
+                raise AssertionError(cmd)
+            return value + "\nFCM_STORAGE_OK"
+        return types.SimpleNamespace(lock=asyncio.Lock(), command=AsyncMock(side_effect=command)), uuid
+
+    async def test_conversion_requires_exact_uuid_and_explicit_loss_acceptance(self):
+        from fcm_test.usb import usb_provision
+        for wrong_uuid, accepted in ((True, True), (False, False)):
+            m, uuid = self.conversion_manager()
+            r = await usb_provision(m, create=True, confirm_uuid="wrong" if wrong_uuid else uuid,
+                                    accept_data_loss=accepted)
+            self.assertEqual(r["status"], "conversion_blocked")
+            self.assertFalse(any("sm partition" in c.args[0] for c in m.command.await_args_list))
+
+    async def test_conversion_blocks_primary_apps_and_wrong_backing(self):
+        from fcm_test.usb import usb_provision
+        uuid = "c9a252c2-385b-49cb-a609-07a96576ef4c"
+        for kwargs in ({"primary":uuid}, {"packages":"package:/mnt/expand/"+uuid+"/app/a/base.apk=a"},
+                       {"backing":"/data/local/tmp/other.img"}, {"primary":"unknown"}):
+            m, uuid = self.conversion_manager(**kwargs)
+            r = await usb_provision(m, create=True, confirm_uuid=uuid, accept_data_loss=True)
+            self.assertFalse(r["conversion_eligible"])
+            self.assertFalse(any("sm partition" in c.args[0] for c in m.command.await_args_list))
+
+    async def test_conversion_rechecks_inventory_before_partition(self):
+        from fcm_test.usb import usb_provision
+        m, uuid = self.conversion_manager(changed=True)
+        with self.assertRaises(RuntimeError):
+            await usb_provision(m, create=True, confirm_uuid=uuid, accept_data_loss=True)
+        self.assertFalse(any("sm partition" in c.args[0] for c in m.command.await_args_list))
+
+    async def test_conversion_verifies_public_mount_and_dispatches_once(self):
+        from unittest.mock import AsyncMock, patch
+        from fcm_test.usb import usb_provision
+        m, uuid = self.conversion_manager()
+        with patch("fcm_test.usb.asyncio.sleep", new_callable=AsyncMock):
+            r = await usb_provision(m, create=True, confirm_uuid=uuid, accept_data_loss=True)
+        self.assertEqual(r["status"], "converted")
+        self.assertEqual(r["volume"], "/storage/ABCD-1234")
+        self.assertEqual(sum("sm partition" in c.args[0] for c in m.command.await_args_list), 1)
+
+    async def test_conversion_failed_dispatch_not_replayed(self):
+        from fcm_test.usb import usb_provision
+        m, uuid = self.conversion_manager(activation="error")
+        with self.assertRaises(RuntimeError):
+            await usb_provision(m, create=True, confirm_uuid=uuid, accept_data_loss=True)
+        self.assertEqual(sum("sm partition" in c.args[0] for c in m.command.await_args_list), 1)
