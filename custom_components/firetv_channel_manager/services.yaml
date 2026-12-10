@@ -155,3 +155,21 @@ inspect_traffic:
       name: Fire-TV-IP (optional bei einem Gerät)
       selector:
         text:
+
+usb_status:
+  name: USB – Speicherstatus anzeigen
+  description: Liest Datenträger, Volumes und den Status des virtuellen Datenträgers. Keine Änderung.
+  fields:
+    host:
+      name: Fire-TV-IP (optional bei einem Gerät)
+      selector:
+        text:
+
+usb_create:
+  name: USB – Virtuellen Datenträger anlegen
+  description: Aktiviert den virtuellen Android-Datenträger nur bei eindeutig freiem Speicherzustand. Formatiert keine vorhandenen Datenträger und prüft die Einbindung.
+  fields:
+    host:
+      name: Fire-TV-IP (optional bei einem Gerät)
+      selector:
+        text:
