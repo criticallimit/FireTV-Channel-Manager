@@ -1,0 +1,107 @@
+name: One-time retired branch cleanup
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/cleanup-retired-branches.yml'
+permissions:
+  contents: write
+  pull-requests: read
+  actions: read
+jobs:
+  cleanup:
+    if: github.repository == 'criticallimit/FireTV-Channel-Manager' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Delete only unchanged, safely retained, inactive branches
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .default_branch)" = main
+          git fetch --prune --tags origin '+refs/heads/*:refs/remotes/origin/*'
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/branches?per_page=100" > "$RUNNER_TEMP/branches.json"
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls?state=open&per_page=100" > "$RUNNER_TEMP/pulls.json"
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs?status=in_progress&per_page=100" > "$RUNNER_TEMP/running.json"
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs?status=queued&per_page=100" > "$RUNNER_TEMP/queued.json"
+          cat > "$RUNNER_TEMP/branch-snapshot.tsv" <<'SNAPSHOT'
+          beta24-wake-mac-config	864770d9bae7886c4d5f2f83ca354ded852998f9
+          candidate/kiss-1.0.28	96c6cc7dcb0178584f69d449ebaeb9a485e08e7d
+          candidate/1.2.1-beta.1	89211e8d9bade1509f00af878f92267aaa45ab23
+          candidate/1.2.1-beta.2	da3b58c31fdd5ea0ff03d05e421f1f2455c385fd
+          candidate/1.2.1-beta.3	2d5775bc0d1506115e71815a2d26e01048981ee7
+          candidate/1.2.1-beta.4	49e6175f7244f23017f82c0a002c2d8e76fcd968
+          candidate/1.2.1-beta.5	4f4c487c7e4165157d86853d8fbc8d08674428a8
+          candidate/1.2.1-beta.6	c8a3e8aad8115ede71d9938e89e7bf8cb5c1259a
+          candidate/1.2.1-beta.7	f5fb3cc1633d11e687bee862a8269f0b99fb1bcb
+          candidate/1.2.1-beta.8	4a762cf277f641c498dfbd3ab3275d04b8acdbde
+          candidate/1.2.1-beta.9	667b1ffa39b1ec24e762baefb7e7bb613d05d790
+          candidate/1.2.1-beta.10	62e7484dfc0952cc325ffd7c821f1855f5fbe945
+          candidate/1.2.1-beta.11	7ba1bf5ab05bcd02e6fcca2e0043f2ec85490fc2
+          candidate/1.2.1-beta.12	8af66526cd9a74f0001e8ee729a0bd7d9fd0780b
+          candidate/1.2.1-beta.13	64d5836791f07da3fa67ac4f7bdcddf28edf9e0c
+          candidate/1.2.1-beta.14	0ef33bdaeb90a9e6b03b605d011239d014c7e8a6
+          candidate/1.2.1-beta.15	ae8b0ceaac867427c11f2dd6e84b762719145697
+          candidate/1.2.1-beta.16	966dc26b3876bcb8b441b6267e4e0c9ac85c57ec
+          candidate/1.2.1-beta.17	0ae163ea95958b6eb74d2f7ba42b0b1dccca2e92
+          candidate/1.2.1-beta.18	2cb1eb633bd3e921dfb9bf5344d6ad980d1608e9
+          candidate/1.2.1-beta.19	21da89f5737ff3782e5453580b9a8983f8318137
+          candidate/1.2.1-beta.20	2f2751938a472820e34e01122f4eb12bad46ad2d
+          candidate/1.2.1-beta.21	d492784dbd6ba17920ff684139afafaf333d146d
+          candidate/1.2.1-beta.22	63bfcfd0cee82a93d898203a46808e5f5c59fabe
+          candidate/1.2.1-beta.23	0d2533411d5cea5bdd4bf1c07ef5b0d26e775b5b
+          candidate/1.2.1-beta.24	e8ebbb3c9be7ee8cdc2bdc14af5a4b1c73a90d5b
+          candidate/1.2.1-beta.25	593ee82c218f435a89dc78b86127ae93661b11f0
+          feature/multi-source-channel-management	bf66987d6c5081275bc2a799f622e6c0ab22512a
+          feature/standalone-adb-wol	ba8a6534f793f18adf7afe6cc6c416d215b9deca
+          feature/verified-channel-tuning	f228a71b3a74cd6ffe01f80809397a9a910997cb
+          reference/confirmed-1.2.1-beta.10	62e7484dfc0952cc325ffd7c821f1855f5fbe945
+          reference/pre-optimization-1.0.12	a71adb507220f018909c84338cce48fff8b02472
+          simplify-1.2.11	15f710f10a5133674a2b89457589b7a471db4fec
+          test/epg-nonblocking-1.0.27	6f79c94d7f8b5ccb4e97c0bde6dce934cbbd526f
+          SNAPSHOT
+          python - "$RUNNER_TEMP" <<'PY'
+          import json, pathlib, sys
+          root = pathlib.Path(sys.argv[1])
+          def pages(name):
+              return json.loads((root / name).read_text())
+          current = {b["name"]: b for page in pages("branches.json") for b in page}
+          pr_refs = {p[k]["ref"] for page in pages("pulls.json") for p in page for k in ("head", "base")}
+          active = {r["head_branch"] for name in ("running.json", "queued.json") for page in pages(name) for r in page["workflow_runs"]}
+          with (root / "eligible.tsv").open("w") as out:
+              for line in (root / "branch-snapshot.tsv").read_text().splitlines():
+                  name, sha = line.split()
+                  branch = current.get(name)
+                  if not branch:
+                      print(f"SKIP {name}: already absent")
+                  elif name == "main" or branch["protected"] or branch["commit"]["sha"] != sha:
+                      print(f"KEEP {name}: protected or changed")
+                  elif name in pr_refs or name in active:
+                      print(f"KEEP {name}: open PR or active workflow")
+                  else:
+                      print(f"{name}\t{sha}", file=out)
+          PY
+          while IFS=$'\t' read -r branch expected; do
+            test "$branch" != main
+            ref="refs/heads/$branch"
+            actual="$(git ls-remote --heads origin "$ref" | cut -f1)"
+            if [[ "$actual" != "$expected" ]]; then
+              echo "KEEP $branch: remote head changed"
+              continue
+            fi
+            if git grep -q -F -- "$branch" HEAD -- .github/workflows custom_components ':!.github/workflows/cleanup-retired-branches.yml'; then
+              echo "KEEP $branch: still referenced by live code or CI"
+              continue
+            fi
+            tags="$(git tag --contains "$expected")"
+            if ! git merge-base --is-ancestor "$expected" refs/remotes/origin/main && [[ -z "$tags" ]]; then
+              echo "KEEP $branch: unique commits without existing tag"
+              continue
+            fi
+            git push --force-with-lease="$ref:$expected" origin ":$ref"
+            echo "DELETED $branch ($expected)"
+          done < "$RUNNER_TEMP/eligible.tsv"
+          git ls-remote --heads origin
