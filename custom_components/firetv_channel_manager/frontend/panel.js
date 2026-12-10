@@ -39,7 +39,18 @@ class FireTVManagerPanel extends HTMLElement {
     this.$("close").onclick=()=>this.$("dialog").close();
     this.$("cancel").onclick=()=>this.cancel();
     this.$("device").onchange=()=>{this.sequence=-1;this.refresh();};
-    this.$("confirm").onclick=()=>this.run("usb_cleanup","Alte Senderlisten bereinigen",true);
+    this.$("confirm").onclick=()=>{
+      if(this.pendingConversion){
+        const request=this.pendingConversion;
+        this.pendingConversion=null;
+        if(request.entryId!==this.$("device").value)return;
+        this.run("sync","TV Guide synchronisieren",false,request);
+      }else this.run("usb_cleanup","Alte Senderlisten bereinigen",true);
+    };
+    this.$("dialog").addEventListener("close",()=>{
+      this.pendingConversion=null;
+      this.$("confirm").hidden=true;
+    });
   }
   set hass(value){
     const changed=this._hass?.connection!==value.connection;
@@ -91,14 +102,48 @@ class FireTVManagerPanel extends HTMLElement {
       this.$("cancel").hidden=!active;
     }
   }
-  async run(action,label,confirmed=false){
+  async run(action,label,confirmed=false,conversion=null){
     if(this.busy||!this.$("device").value)return;
-    this.busy=true;this.operationMode=["sync","restore_original","diagnose"].includes(action);
+    const entryId=this.$("device").value;
+    this.pendingConversion=null;
+    this.$("confirm").textContent="Bereinigung bestätigen";
+    this.busy=true;this.$("device").disabled=true;this.operationMode=["sync","restore_original","diagnose"].includes(action);
     this.$("title").textContent=label;this.$("status").textContent="Vorgang gestartet";
     this.$("result").textContent="";this.$("confirm").hidden=true;this.$("progress").hidden=false;
     if(!this.$("dialog").open)this.$("dialog").showModal();
     for(const button of this.$("actions").children)button.disabled=true;
     try{
+      if(action==="sync"){
+        if(conversion){
+          if(conversion.entryId!==entryId)throw new Error("Geräteauswahl geändert.");
+          const reply=await this.call("usb_create",{confirm_uuid:conversion.uuid,accept_data_loss:true});
+          const converted=reply.response||reply;
+          if(converted.status!=="converted")throw new Error("USB-Umwandlung nicht bestätigt: "+converted.status);
+        }else{
+          const reply=await this.call("usb_status");
+          let storage=reply.response||reply;
+          if(!storage.mounted_public?.length && !storage.disks && ["","0","false"].includes(storage.virtual_enabled)){
+            this.$("status").textContent="Virtuellen USB-Speicher anlegen …";
+            await this.call("usb_create");
+            const fresh=await this.call("usb_status");
+            storage=fresh.response||fresh;
+          }
+          if(!storage.mounted_public?.length && storage.private_uuids?.length===1
+              && (storage.virtual_disk_identity===true ||
+                  (storage.virtual_disk_identity===null && storage.virtual_mount_identity===true))
+              && storage.primary_storage_uuid==="null" && storage.primary_on_private===false
+              && Array.isArray(storage.packages_on_private) && storage.packages_on_private.length===0
+              && storage.mount_details && !/^public:/m.test(storage.volumes||"")){
+            this.pendingConversion={entryId,uuid:storage.private_uuids[0]};
+            this.$("status").textContent="USB-Umwandlung erforderlich";
+            this.$("result").textContent="Der private virtuelle Datenträger "+this.pendingConversion.uuid+
+              " muss öffentlich formatiert werden. Alle Daten darauf werden gelöscht. Keine Apps erkannt; weitere Daten können nicht ausgeschlossen werden. Bestätige nur, wenn benötigte Daten gesichert sind.";
+            this.$("confirm").textContent="Datenverlust bestätigen und synchronisieren";
+            this.$("confirm").hidden=false;
+            return;
+          }
+        }
+      }
       const service=action==="sync"?"synchronize":action;
       const r=await this.call(service,action==="usb_cleanup"?{confirm:confirmed}:{},!this.operationMode);
       if(!this.operationMode){
@@ -108,7 +153,7 @@ class FireTVManagerPanel extends HTMLElement {
         this.$("confirm").hidden=!(action==="usb_cleanup"&&!confirmed&&result.candidates?.length);
       }else await this.refresh();
     }catch(error){this.$("status").textContent=String(error.message||error);}
-    finally{this.busy=false;this.$("progress").hidden=true;this.$("cancel").hidden=true;for(const b of this.$("actions").children)b.disabled=false;}
+    finally{this.busy=false;this.$("device").disabled=false;this.$("progress").hidden=true;this.$("cancel").hidden=true;for(const b of this.$("actions").children)b.disabled=false;}
   }
   async cancel(){try{await this.call("cancel_sync",{},false);this.$("status").textContent="Abbruch angefordert.";}catch(error){this.$("status").textContent=String(error.message||error);}}
 }
