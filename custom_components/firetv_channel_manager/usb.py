@@ -162,6 +162,30 @@ async def storage_status(manager):
     return result
 
 
+async def private_storage_diagnostics(manager, report):
+    """Report evidence only; absence of package paths does not prove emptiness."""
+    for key, command in (("primary_storage_uuid", "sm get-primary-storage-uuid"),
+                         ("package_paths", "pm list packages -f"),
+                         ("mount_details", "dumpsys mount")):
+        try:
+            raw = await manager.command(command + " && echo FCM_STORAGE_OK")
+            lines = raw.splitlines()
+            report[key] = ("\n".join(lines[:-1]).strip()
+                           if lines and lines[-1].strip() == "FCM_STORAGE_OK" else None)
+        except Exception:
+            report[key] = None
+    private_uuids = re.findall(r"(?m)^private:[0-9,]+\s+\S+\s+([0-9a-fA-F-]{36})\s*$", report["volumes"])
+    paths = report.pop("package_paths")
+    report["private_uuids"] = private_uuids
+    report["packages_on_private"] = (None if paths is None else [
+        line for line in paths.splitlines()
+        if any("/mnt/expand/" + uuid + "/" in line for uuid in private_uuids)])
+    report["primary_on_private"] = (None if not report["primary_storage_uuid"] else
+        report["primary_storage_uuid"] in private_uuids)
+    report["safe_to_format"] = False
+    return report
+
+
 async def usb_provision(manager, *, create=False):
     """Enable Android's virtual disk only; never format or reset storage."""
     if manager.lock.locked():
@@ -169,6 +193,8 @@ async def usb_provision(manager, *, create=False):
     async with manager.lock:
         report = await storage_status(manager)
         if not create:
+            if any(line.startswith("private:") for line in report["volumes"].splitlines()):
+                return await private_storage_diagnostics(manager, report)
             return report
         if report["mounted_public"]:
             return {**report, "changed": False, "status": "existing_public"}
