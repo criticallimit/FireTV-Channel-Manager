@@ -1,4 +1,5 @@
 """On-demand management of native HD+ exports; never format a volume."""
+import asyncio
 import base64
 import hashlib
 import re
@@ -145,3 +146,42 @@ def format_usb_report(report):
         return "\n".join(lines)
     return (f"{len(report['deleted'])} alte Dateien gelöscht. "
             f"{len(report['skipped'])} nicht gelöscht.\n" + "\n".join(report["deleted"] + report["skipped"]))
+
+async def storage_status(manager):
+    """Read storage manager state without modifying a disk."""
+    result = {}
+    for key, command in (("virtual_enabled", "getprop persist.sys.virtual_disk"),
+                         ("disks", "sm list-disks"),
+                         ("volumes", "sm list-volumes all")):
+        raw = await manager.command(command + " && echo FCM_STORAGE_OK")
+        lines = raw.splitlines()
+        if not lines or lines[-1].strip() != "FCM_STORAGE_OK":
+            raise HomeAssistantError("Speicherstatus nicht eindeutig lesbar.")
+        result[key] = "\n".join(lines[:-1]).strip()
+    result["mounted_public"] = sorted(set(VOLUME.findall(result["volumes"])))
+    return result
+
+
+async def usb_provision(manager, *, create=False):
+    """Enable Android's virtual disk only; never format or reset storage."""
+    if manager.lock.locked():
+        raise HomeAssistantError("TV-Vorgang läuft. Kein Datenträger verändert.")
+    async with manager.lock:
+        report = await storage_status(manager)
+        if not create:
+            return report
+        if report["mounted_public"]:
+            return {**report, "changed": False, "status": "existing_public"}
+        if report["virtual_enabled"] not in ("", "0", "false"):
+            return {**report, "changed": False, "status": "already_enabled_or_unknown"}
+        if report["disks"] or any(line.startswith("public:") for line in report["volumes"].splitlines()):
+            raise HomeAssistantError("Vorhandener Datenträger erkannt. Keine Änderung.")
+        raw = await manager.command("sm set-virtual-disk true && echo FCM_STORAGE_OK")
+        if raw.strip() != "FCM_STORAGE_OK":
+            raise HomeAssistantError("Aktivierung nicht bestätigt. Nicht automatisch wiederholt.")
+        for _ in range(5):
+            await asyncio.sleep(1)
+            report = await storage_status(manager)
+            if report["mounted_public"]:
+                return {**report, "changed": True, "status": "mounted"}
+        return {**report, "changed": True, "status": "enabled_mount_unconfirmed"}
