@@ -12,6 +12,7 @@ from homeassistant.helpers.storage import Store
 from .guide_sync import prepare, stage, export_paths, read_verified, compare_exports, diagnose_saved
 from .controls import REMOTE_KEYS, press_remote_key
 from .operations import run_operation
+from .operation_status import OperationStatus
 from .transport import DirectADB
 from .turnstile import send_command, wake_via_dial
 from .usb import cleanup_after_verified_sync, usb_action, format_usb_report
@@ -63,8 +64,10 @@ class Manager:
         self.lock = asyncio.Lock()
         self.notification_id = DOMAIN + "_" + entry.entry_id
         self.cancel = False
+        self.operation_status = OperationStatus(hass, entry.entry_id)
 
     def notify(self, message):
+        self.operation_status.publish(message)
         persistent_notification.async_create(self.hass, message, title="Smart TV Manager for Amazon Fire TV", notification_id=self.notification_id)
 
     async def command(self, command):
