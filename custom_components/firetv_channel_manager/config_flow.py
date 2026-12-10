@@ -70,7 +70,8 @@ class ConfigFlow(config_entries.ConfigFlow, domain="firetv_channel_manager"):
                     else:
                         await self.async_set_unique_id("mac:" + mac if mac else "ip:" + host)
                         self._abort_if_unique_id_configured()
-                        return self.async_create_entry(title="Smart TV Manager for Amazon Fire TV", data=info)
+                        self._pending_info = info
+                        return await self.async_step_pairing()
         return self._show_ip_form(user_input, entry, errors)
 
     def _show_ip_form(self, user_input, entry, errors):
@@ -87,6 +88,39 @@ class ConfigFlow(config_entries.ConfigFlow, domain="firetv_channel_manager"):
 
     async def async_step_user(self, user_input=None):
         return await self._setup_ip(user_input)
+
+    async def async_step_pairing(self, user_input=None):
+        """Continue initial setup with the existing explicit PIN protocol."""
+        errors = {}
+        if user_input is not None:
+            if not user_input["pair"]:
+                return self.async_create_entry(
+                    title="Smart TV Manager for Amazon Fire TV", data=self._pending_info)
+            try:
+                self._fingerprint = await start_pairing(self.hass, self._pending_info["host"])
+            except PairingError as exc:
+                errors["base"] = exc.code
+            except HomeAssistantError:
+                errors["base"] = "turnstile_connect"
+            else:
+                return await self.async_step_pairing_pin()
+        return self.async_show_form(step_id="pairing",
+            data_schema=vol.Schema({vol.Required("pair", default=True): bool}), errors=errors)
+
+    async def async_step_pairing_pin(self, user_input=None):
+        errors = {}
+        if user_input is not None:
+            try:
+                pairing = await finish_pairing(self.hass, self._pending_info["host"],
+                                               self._fingerprint, user_input["pin"])
+            except HomeAssistantError:
+                errors["base"] = "turnstile_pin"
+            else:
+                return self.async_create_entry(
+                    title="Smart TV Manager for Amazon Fire TV",
+                    data=self._pending_info, options={OPTION: pairing})
+        return self.async_show_form(step_id="pairing_pin",
+            data_schema=vol.Schema({vol.Required("pin"): str}), errors=errors)
 
     async def async_step_reconfigure(self, user_input=None):
         return await self._setup_ip(user_input, self._get_reconfigure_entry())
