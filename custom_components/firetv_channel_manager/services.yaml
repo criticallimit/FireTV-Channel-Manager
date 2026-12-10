@@ -183,3 +183,30 @@ usb_create:
       default: false
       selector:
         boolean:
+
+
+synchronize:
+  name: TV Guide synchronisieren
+  description: Prüft den USB-Speicher und synchronisiert die Senderliste über den bestehenden Wartungsvorgang.
+  fields:
+    host:
+      name: Fire-TV-IP (optional bei einem Gerät)
+      selector:
+        text:
+    entry_id:
+      name: Konfigurations-ID (optional bei einem Gerät)
+      selector:
+        text:
+
+operation_status:
+  name: Wartungsfortschritt anzeigen
+  description: Liest den zuletzt gespeicherten Fortschritt aus dem Arbeitsspeicher. Sendet keine Befehle an den Fernseher.
+  fields:
+    host:
+      name: Fire-TV-IP (optional bei einem Gerät)
+      selector:
+        text:
+    entry_id:
+      name: Konfigurations-ID (optional bei einem Gerät)
+      selector:
+        text:
