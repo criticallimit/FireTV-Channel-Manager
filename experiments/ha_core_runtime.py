@@ -118,6 +118,42 @@ async def session(*, standby=False, epg_boundary=None):
 
 
 class CoreTests(unittest.IsolatedAsyncioTestCase):
+    async def test_real_reconfigure_preserves_options_contract(self):
+        from fcm_ha_core.config_flow import ConfigFlow
+        from inspect import signature
+        from unittest.mock import Mock
+        with TemporaryDirectory() as directory:
+            hass = HomeAssistant(directory)
+            flow = ConfigFlow()
+            flow.hass = hass
+            flow.context = {"source": "reconfigure"}
+            flow.flow_id = "reconfigure-test"
+            host = "192.168.1.20"
+            info = {"host": host, "mac": "02:11:22:33:44:55"}
+            pairing = {"host": host, "fingerprint": "a"*64, "token": "fixture"}
+            entry = ConfigEntry(
+                data=info, discovery_keys=MappingProxyType({}), domain="firetv_channel_manager",
+                minor_version=1, options={"existing": True, "turnstile_pairing": pairing},
+                source="user", state=ConfigEntryState.LOADED, subentries_data=None,
+                title="Simulated Fire TV", unique_id="test", version=1)
+            flow._pending_entry = entry
+            flow._pending_info = dict(info)
+            # Verify against the actual Core method signature before intercepting reload.
+            signature(flow.async_update_reload_and_abort).bind(
+                entry, data=info, options=dict(entry.options))
+            with patch.object(flow, "async_update_reload_and_abort", new_callable=Mock) as update:
+                await flow.async_step_pairing({"pair": False})
+                update.assert_called_once_with(entry, data=info, options=dict(entry.options))
+                update.reset_mock()
+                new_pairing = {**pairing, "token": "replacement"}
+                flow._fingerprint = pairing["fingerprint"]
+                with patch("fcm_ha_core.config_flow.finish_pairing", new_callable=AsyncMock) as finish:
+                    finish.return_value = new_pairing
+                    await flow.async_step_pairing_pin({"pin": "0123"})
+                update.assert_called_once_with(entry, data=info,
+                    options={"existing": True, "turnstile_pairing": new_pairing})
+                self.assertEqual(entry.options["turnstile_pairing"], pairing)
+
     async def test_real_config_flow_pairing_contract(self):
         from fcm_ha_core.config_flow import ConfigFlow
         from homeassistant.data_entry_flow import FlowResultType
