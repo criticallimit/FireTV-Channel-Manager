@@ -167,9 +167,19 @@ usb_status:
 
 usb_create:
   name: USB – Virtuellen Datenträger anlegen
-  description: Aktiviert den virtuellen Android-Datenträger nur bei eindeutig freiem Speicherzustand. Formatiert keine vorhandenen Datenträger und prüft die Einbindung.
+  description: Aktiviert den virtuellen Android-Datenträger. Eine Umwandlung löscht sämtliche Daten auf dem identifizierten virtuellen Datenträger und erfordert UUID und ausdrückliche Zustimmung. Zuerst USB-Speicherstatus prüfen.
   fields:
     host:
       name: Fire-TV-IP (optional bei einem Gerät)
       selector:
         text:
+    confirm_uuid:
+      name: UUID des privaten virtuellen Datenträgers
+      description: Nur nach Prüfung des Speicherstatus und Sicherung benötigter Daten eintragen.
+      selector:
+        text:
+    accept_data_loss:
+      name: Vollständigen Datenverlust auf dem virtuellen Datenträger bestätigen
+      default: false
+      selector:
+        boolean:
