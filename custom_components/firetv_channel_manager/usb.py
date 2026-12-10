@@ -162,6 +162,42 @@ async def storage_status(manager):
     return result
 
 
+def virtual_mount_identity(report):
+    """Match the exact virtual disk and its current private volume in dumpsys."""
+    disk = report.get("disks", "")
+    details = report.get("mount_details") or ""
+    if not re.fullmatch(r"disk:\d+,\d+", disk):
+        return False
+    if report.get("virtual_enabled") != "true":
+        return False
+    # Historical Records are not evidence of an attached disk.
+    current = details.split("\nRecords:", 1)[0]
+    sections = re.split(r"(?m)^\s*(DiskInfo|VolumeInfo)\{([^}]+)\}:\s*$", current)
+    blocks = [(sections[i], sections[i+1], sections[i+2])
+              for i in range(1, len(sections)-2, 3)]
+    disks = [(key, body) for kind, key, body in blocks if kind == "DiskInfo"]
+    if len(disks) != 1 or disks[0][0] != disk:
+        return False
+    body = disks[0][1]
+    if not (re.search(r"(?:^|\s)size=536870912(?:\s|$)", body)
+            and re.search(r"(?:^|\s)label=Virtual(?:\s|$)", body)
+            and re.search(r"(?:^|\s)sysPath=/sys/virtual(?:\s|$)", body)):
+        return False
+    live = re.findall(r"(?m)^(private:\d+,\d+)\s+mounted\s+([0-9a-fA-F-]{36})\s*$",
+                      report.get("volumes", ""))
+    if len(live) != 1 or report.get("private_uuids") != [live[0][1]]:
+        return False
+    volume_id, uuid = live[0]
+    matches = [body for kind, key, body in blocks
+               if kind == "VolumeInfo" and key == volume_id]
+    if len(matches) != 1:
+        return False
+    body = matches[0]
+    return all(re.search(r"(?:^|\s)" + re.escape(value) + r"(?:\s|$)", body)
+               for value in ("type=PRIVATE", "diskId=" + disk, "state=MOUNTED",
+                             "fsUuid=" + uuid, "path=/mnt/expand/" + uuid))
+
+
 async def private_storage_diagnostics(manager, report):
     """Report evidence only; absence of package paths does not prove emptiness."""
     for key, command in (("primary_storage_uuid", "sm get-primary-storage-uuid"),
@@ -198,6 +234,7 @@ async def private_storage_diagnostics(manager, report):
                     backing == "/data/misc/vold/virtual_disk")
         except Exception:
             pass
+    report["virtual_mount_identity"] = virtual_mount_identity(report)
     report["safe_to_format"] = False
     return report
 
@@ -211,7 +248,8 @@ async def convert_virtual_disk(manager, report, *, confirm_uuid, accept_data_los
     # Require explicit acknowledgement of loss, even with no visible apps.
     eligible = (
         disk is not None
-        and report["virtual_disk_identity"] is True
+        and (report["virtual_disk_identity"] is True
+             or (report["virtual_disk_identity"] is None and report["virtual_mount_identity"]))
         and report["virtual_enabled"] == "true"
         and len(uuids) == 1
         and report["primary_storage_uuid"] == "null"
@@ -228,11 +266,25 @@ async def convert_virtual_disk(manager, report, *, confirm_uuid, accept_data_los
     if any(latest[key] != report[key] for key in ("virtual_enabled", "disks", "volumes")):
         raise HomeAssistantError("Speicherzustand geändert. Keine Formatierung.")
     node = "/sys/dev/block/" + disk[1] + ":" + disk[2]
-    # Check identity again in the same shell invocation as partition.
-    command = (f'test "$(cat {node}/loop/backing_file)" = /data/misc/vold/virtual_disk'
-               f' && test "$(sm list-disks)" = {shlex.quote(report["disks"])}'
-               f' && test "$(sm get-primary-storage-uuid)" = null'
-               f' && sm partition {disk[0]} public && echo FCM_STORAGE_OK')
+    # Revalidate the chosen identity source and exact live inventory at dispatch.
+    if report["virtual_disk_identity"] is True:
+        identity_guard = f'test "$(cat {node}/loop/backing_file)" = /data/misc/vold/virtual_disk'
+    else:
+        latest = await private_storage_diagnostics(manager, latest)
+        if (not latest["virtual_mount_identity"]
+                or latest["virtual_disk_identity"] is False
+                or latest["primary_storage_uuid"] != "null"
+                or latest["packages_on_private"] != []):
+            raise HomeAssistantError("Speicheridentität geändert. Keine Formatierung.")
+        # Compare the live disk/volume section, not timestamps in historical records.
+        live_details = latest["mount_details"].split("\nRecords:", 1)[0].rstrip()
+        identity_guard = ('test "$(dumpsys mount | sed \'/^Records:/,$d\' | sed \'$ { /^$/d; }\')" = '
+                          + shlex.quote(live_details))
+    command = (identity_guard
+               + f' && test "$(sm list-disks)" = {shlex.quote(report["disks"])}'
+               + f' && test "$(sm list-volumes all)" = {shlex.quote(report["volumes"])}'
+               + f' && test "$(sm get-primary-storage-uuid)" = null'
+               + f' && sm partition {disk[0]} public && echo FCM_STORAGE_OK')
     raw = await manager.command(command)
     if raw.strip() != "FCM_STORAGE_OK":
         raise HomeAssistantError("Umwandlung nicht bestätigt. Nicht automatisch wiederholt.")
