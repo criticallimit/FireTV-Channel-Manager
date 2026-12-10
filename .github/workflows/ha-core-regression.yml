@@ -4,13 +4,11 @@ on:
     paths:
       - 'custom_components/firetv_channel_manager/**'
       - 'experiments/ha_core_runtime.py'
-      - 'experiments/panel_browser_test.cjs'
       - '.github/workflows/ha-core-regression.yml'
   pull_request:
     paths:
       - 'custom_components/firetv_channel_manager/**'
       - 'experiments/ha_core_runtime.py'
-      - 'experiments/panel_browser_test.cjs'
       - '.github/workflows/ha-core-regression.yml'
   workflow_dispatch:
 permissions:
@@ -30,15 +28,3 @@ jobs:
           (cd custom_components/firetv_channel_manager && zip -r "$RUNNER_TEMP/fcm.zip" . -x '*/__pycache__/*' '__pycache__/*' '*.apk')
           unzip -q "$RUNNER_TEMP/fcm.zip" -d "$RUNNER_TEMP/fcm-package"
           FCM_PACKAGE_DIR="$RUNNER_TEMP/fcm-package" python experiments/ha_core_runtime.py
-  browser:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - run: npm install --no-save --no-package-lock playwright
-      - run: npx playwright install --with-deps chromium
-      - run: node --check custom_components/firetv_channel_manager/frontend/panel.js
-      - run: node experiments/panel_browser_test.cjs

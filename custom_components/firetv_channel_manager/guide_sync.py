@@ -154,7 +154,8 @@ def native_candidate(raw, planned):
         raise HomeAssistantError("Native CSV-Rückprüfung fehlgeschlagen.")
     return candidate
 
-async def prepare(manager, notify=True, source_path=None, source_raw=None):
+async def prepare(manager, notify=True, source_path=None, source_raw=None, *, work_store=None):
+    store = work_store if work_store is not None else manager.store
     if not manager.hass.services.has_service("tv_guide", "get_personal_channels"):
         raise HomeAssistantError("TV Guide ist nicht geladen.")
     payload = await manager.hass.services.async_call("tv_guide", "get_personal_channels", {}, blocking=True, return_response=True)
@@ -166,7 +167,7 @@ async def prepare(manager, notify=True, source_path=None, source_raw=None):
     uuids = re.findall(r"(?m)^public:[0-9,]+\s+mounted\s+([A-Fa-f0-9]{4}-[A-Fa-f0-9]{4})\s*$", volumes)
     if not uuids:
         raise HomeAssistantError("Kein öffentlicher virtueller Datenträger gefunden.")
-    existing = await manager.store.async_load() or {}
+    existing = await store.async_load() or {}
     staged_names = set(existing.get("generated_names", []))
     if existing.get("staged"):
         staged_names.add(existing["staged"]["path"].rsplit("/", 1)[-1])
@@ -223,24 +224,25 @@ async def prepare(manager, notify=True, source_path=None, source_raw=None):
         raise HomeAssistantError("CSV-Format konnte nicht erkannt werden.") from exc
     if not rows:
         raise HomeAssistantError("CSV ist leer.")
-    existing = await manager.store.async_load() or {}
+    existing = await store.async_load() or {}
     record = {"name": name, "path": path, "sha256": digest, "base64": base64.b64encode(raw).decode("ascii"), "created": datetime.now(timezone.utc).isoformat()}
     existing["native_original"] = existing.get("native_original") or record
     existing["native_latest"] = record
     existing["guide_order"] = [{"id": i, "name": channels[i]} for i in order]
-    await manager.store.async_save(existing)
+    await store.async_save(existing)
     chosen, preview, planned = build_preview(rows, existing["guide_order"])
     # Preview only: do not place a candidate on the TV before validating import semantics.
     candidate = native_candidate(raw, planned)
     existing["guide_preview"] = {"matched": len(chosen), "requested": len(order), "lines": preview, "candidate_base64": base64.b64encode(candidate).decode("ascii"), "native_format": True, "source_sha256": digest, "expected_prefix": [{"number": int(row[1]), "name": row[4], "dvb_id": row[3]} for row in planned[:len(chosen)]]}
-    await manager.store.async_save(existing)
+    await store.async_save(existing)
     if notify:
         manager.notify(f"Original-CSV gesichert: {len(rows)} Sender.\nTV Guide: {len(order)} Sender; {len(chosen)} eindeutig zugeordnet.\n" + "\n".join(preview) + "\nVorschau lokal gespeichert; kein Import ausgeführt.")
 
 
-async def stage(manager, original=False):
+async def stage(manager, original=False, *, work_store=None):
     """Transfer a verified copy, never overwrite a manufacturer export."""
-    data = await manager.store.async_load() or {}
+    store = work_store if work_store is not None else manager.store
+    data = await store.async_load() or {}
     record = data.get("native_original")
     preview = data.get("guide_preview")
     if not record:
@@ -291,7 +293,7 @@ async def stage(manager, original=False):
     if result.strip() != "READY":
         raise HomeAssistantError("Zieldatei nicht eindeutig oder nicht beschreibbar.")
     data["generated_names"] = sorted(set(data.get("generated_names", [])) | {name})
-    await manager.store.async_save(data)
+    await store.async_save(data)
     try:
         for offset in range(0, len(raw), 2048):
             manager.notify(f"CSV-Übertragung: {offset} / {len(raw)} Bytes")
@@ -310,7 +312,7 @@ async def stage(manager, original=False):
     finally:
         await manager.command("rm -f " + q)
     data["staged"] = {"path": path, "sha256": digest, "original": original, "native_format": True, "count": len(after), "expected_prefix": [{"number": int(row[1]), "name": row[4], "dvb_id": row[3]} for row in after[:(50 if original else preview["matched"])]]}
-    await manager.store.async_save(data)
+    await store.async_save(data)
     manager.notify(f"{len(after)} Sender auf virtuellen Datenträger übertragen und per SHA-256 geprüft.\nDatei: {path}\n" + ("Originalsenderliste bereit." if original else f"TV Guide: {preview['matched']} von {preview['requested']} zugeordnet.") + "\nNoch nicht importiert. Die Senderreihenfolge am TV bleibt unverändert.")
 
 

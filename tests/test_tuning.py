@@ -706,27 +706,47 @@ class DirectTransportTests(unittest.IsolatedAsyncioTestCase):
 
 
 class MaintenanceOperationTests(unittest.IsolatedAsyncioTestCase):
-    async def test_sync_restore_and_diagnose_share_operation_path(self):
+    async def test_sync_and_cancel_only(self):
         import asyncio
         from unittest.mock import AsyncMock, Mock
         from fcm_test.operations import run_operation
         manager = types.SimpleNamespace(lock=asyncio.Lock(), cancel=True,
-            synchronize=AsyncMock(), programme_refresh=AsyncMock(),
-            diagnosis=AsyncMock(), notify=Mock())
+            synchronize=AsyncMock(), programme_refresh=AsyncMock(), notify=Mock())
         await run_operation(manager, "transfer")
         manager.synchronize.assert_awaited_once_with(original=False)
         self.assertFalse(manager.cancel)
-        await run_operation(manager, "original")
-        manager.synchronize.assert_awaited_with(original=True)
-        self.assertEqual(manager.programme_refresh.await_count, 2)
-        await run_operation(manager, "diagnose_csv")
-        manager.diagnosis.assert_awaited_once()
+        for retired in ("original", "diagnose_csv"):
+            with self.assertRaises(RuntimeError):
+                await run_operation(manager, retired)
         async with manager.lock:
             await run_operation(manager, "cancel")
             self.assertTrue(manager.cancel)
             with self.assertRaises(RuntimeError):
-                await run_operation(manager, "original")
-        self.assertEqual(manager.synchronize.await_count, 2)
+                await run_operation(manager, "transfer")
+        self.assertEqual(manager.synchronize.await_count, 1)
+        self.assertEqual(manager.programme_refresh.await_count, 1)
+
+    async def test_compact_migration_and_invalidated_mapping(self):
+        from unittest.mock import AsyncMock
+        from fcm_test.tuning import migrate_sender_map, verified_rows, resolve_channel
+        legacy = TuningTests().data()
+        legacy["native_original"] = {"base64": "existing backup"}
+        store = types.SimpleNamespace(async_load=AsyncMock(return_value=legacy),
+                                      async_save=AsyncMock())
+        await migrate_sender_map(store)
+        store.async_save.assert_awaited_once()
+        data = store.async_save.await_args.args[0]
+        self.assertEqual(resolve_channel(data, {"name": "ZDF"}), (2, "ZDF HD"))
+        self.assertEqual(data["native_original"], {"base64": "existing backup"})
+        data["sender_map"]["records"][0][0] = 99
+        with self.assertRaises(RuntimeError):
+            verified_rows(data)
+        data["sender_map"] = {"verified": False}
+        with self.assertRaises(RuntimeError):
+            verified_rows(data)
+        store.async_save.reset_mock()
+        await migrate_sender_map(store)
+        store.async_save.assert_not_awaited()
 
     async def test_error_still_refreshes_and_releases_lock(self):
         import asyncio
@@ -750,9 +770,13 @@ class MaintenanceOperationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('("cancel", "transfer", "original", "diagnose_csv")', source)
         init = (root / "__init__.py").read_text()
         self.assertIn("'cancel', 'original', 'diagnose_csv'", init)
-        for service in ("cancel_sync", "restore_original", "diagnose"):
+        for service in ("cancel_sync", "synchronize"):
             self.assertIn('"' + service + '"', init)
             self.assertIn(service + ":", (root / "services.yaml").read_text())
+        for service in ("restore_original", "diagnose", "usb_list", "usb_delete", "usb_cleanup"):
+            self.assertNotIn("\n" + service + ":", (root / "services.yaml").read_text())
+        self.assertNotIn("class USBButton", source)
+        self.assertNotIn("async_register_management_panel", init)
 
 
 class PlaybackProbeTests(unittest.IsolatedAsyncioTestCase):

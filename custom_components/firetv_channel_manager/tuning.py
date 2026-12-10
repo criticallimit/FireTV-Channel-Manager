@@ -4,6 +4,7 @@ import base64
 import csv
 import hashlib
 import io
+import json
 from time import monotonic
 
 from homeassistant.exceptions import HomeAssistantError
@@ -34,7 +35,40 @@ def resolve_guide_id(payload, channel_id):
     return matches[0]
 
 
+def compact_sender_map(rows):
+    """Retain only the verified identifiers needed for playback and tuning."""
+    if not rows or any(len(row) != 7 or not row[1].isdigit()
+                       or int(row[1]) < 1 or not row[3] or not row[4] for row in rows):
+        raise HomeAssistantError("Ungültige Senderzuordnung.")
+    records = [[int(row[1]), row[3], row[4]] for row in rows]
+    if len({record[0] for record in records}) != len(records):
+        raise HomeAssistantError("Doppelte Programmplätze.")
+    digest = hashlib.sha256(json.dumps(records, ensure_ascii=False,
+                            separators=(",", ":")).encode("utf-8")).hexdigest()
+    return {"verified": True, "records": records, "sha256": digest}
+
+
+def compact_rows(snapshot):
+    try:
+        records = snapshot["records"]
+        if snapshot.get("verified") is not True or not isinstance(records, list) or not records:
+            raise ValueError("unverified")
+        if any(not isinstance(r, list) or len(r) != 3 or type(r[0]) is not int
+               or r[0] < 1 or not isinstance(r[1], str) or not r[1]
+               or not isinstance(r[2], str) or not r[2] for r in records):
+            raise ValueError("invalid records")
+        rows = [["", str(n), "", native_id, name, "", ""] for n, native_id, name in records]
+        if compact_sender_map(rows)["sha256"] != snapshot["sha256"]:
+            raise ValueError("checksum")
+        return rows
+    except (KeyError, TypeError, ValueError) as exc:
+        raise HomeAssistantError("Verifizierte Senderzuordnung ungültig.") from exc
+
+
 def verified_rows(data):
+    if "sender_map" in data:
+        return compact_rows(data["sender_map"])
+
     if data.get("broadcast_experimental_active"):
         snapshot = data.get("broadcast_tuning") or {}
         if not snapshot.get("verified"):
@@ -70,6 +104,20 @@ def verified_rows(data):
     if len({int(row[1]) for row in rows}) != len(rows):
         raise HomeAssistantError("Verifizierte Senderliste enthält doppelte Programmplätze.")
     return rows
+
+
+async def migrate_sender_map(store):
+    """Upgrade verified legacy tuning data without deleting existing backups."""
+    data = await store.async_load() or {}
+    if "sender_map" in data:
+        return
+    try:
+        snapshot = compact_sender_map(verified_rows(data))
+    except HomeAssistantError:
+        # Never revive an incomplete or unverified legacy import.
+        return
+    data["sender_map"] = snapshot
+    await store.async_save(data)
 
 
 def resolve_channel(data, guide_channel):
