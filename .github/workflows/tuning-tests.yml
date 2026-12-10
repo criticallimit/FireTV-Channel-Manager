@@ -1,7 +1,7 @@
 name: Channel tuning tests
 on:
   push:
-    branches: [main, simplify-1.2.11]
+    branches: [main]
   pull_request:
     paths:
       - 'custom_components/firetv_channel_manager/**'
