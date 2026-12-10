@@ -4,7 +4,6 @@ import shlex
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from homeassistant.components.button import ButtonEntity
-from homeassistant.const import EntityCategory
 from homeassistant.components import persistent_notification
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity import DeviceInfo
@@ -15,7 +14,7 @@ from .operations import run_operation
 from .operation_status import OperationStatus
 from .transport import DirectADB
 from .turnstile import send_command, wake_via_dial
-from .usb import cleanup_after_verified_sync, usb_action, format_usb_report, ensure_sync_storage
+from .usb import cleanup_after_verified_sync, ensure_sync_storage
 from .broadcast_plan import save_broadcast_preview, plan_broadcast_restore
 from .broadcast_experimental import run_experimental
 from .inventory import (read_broadcast_overview, require_verified_sync_groups,
@@ -591,7 +590,6 @@ async def async_setup_entry(hass, entry, async_add_entities):
     manager = hass.data[DOMAIN][entry.entry_id]
     async_add_entities([ManagerButton(entry, manager, "transfer")])
     async_add_entities([RemoteButton(entry, manager, kind) for kind in REMOTE_KEYS])
-    async_add_entities([USBButton(entry, manager, kind) for kind in ("list", "cleanup")])
 
 
 class ManagerButton(ButtonEntity):
@@ -602,7 +600,7 @@ class ManagerButton(ButtonEntity):
     def __init__(self, entry, manager, kind):
         self.manager, self.kind = manager, kind
         self._attr_unique_id = f"{entry.entry_id}_{kind}"
-        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Smart TV Manager for Amazon Fire TV", manufacturer="Fire TV", model="Fire TV Smart TV", configuration_url="homeassistant://firetv-manager")
+        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Smart TV Manager for Amazon Fire TV", manufacturer="Fire TV", model="Fire TV Smart TV")
 
     async def async_press(self):
         await run_operation(self.manager, self.kind)
@@ -617,39 +615,7 @@ class RemoteButton(ButtonEntity):
         self.manager, self.kind = manager, kind
         _, self._attr_name, self._attr_icon = REMOTE_KEYS[kind]
         self._attr_unique_id = f"{entry.entry_id}_remote_{kind}"
-        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Smart TV Manager for Amazon Fire TV", manufacturer="Fire TV", model="Fire TV Smart TV", configuration_url="homeassistant://firetv-manager")
+        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Smart TV Manager for Amazon Fire TV", manufacturer="Fire TV", model="Fire TV Smart TV")
 
     async def async_press(self):
         await press_remote_key(self.manager, self.kind)
-
-
-class USBButton(ButtonEntity):
-    """Device configuration controls; run only on explicit press."""
-    _attr_has_entity_name = True
-    _attr_should_poll = False
-    _attr_entity_category = EntityCategory.CONFIG
-
-    def __init__(self, entry, manager, kind):
-        self.manager, self.kind = manager, kind
-        self._attr_unique_id = f"{entry.entry_id}_usb_{kind}"
-        self._attr_name, self._attr_icon = (
-            ("USB – Dateien anzeigen", "mdi:folder-open")
-            if kind == "list" else ("USB – Alte Senderlisten löschen", "mdi:delete-sweep"))
-        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Smart TV Manager for Amazon Fire TV", manufacturer="Fire TV", model="Fire TV Smart TV", configuration_url="homeassistant://firetv-manager")
-
-    async def async_press(self):
-        try:
-            report = await usb_action(self.manager, self.kind, confirm=self.kind == "cleanup")
-            message = format_usb_report(report)
-        except HomeAssistantError as exc:
-            message = str(exc)
-            raise
-        finally:
-            if "message" in locals():
-                self.manager.operation_status.publish(message, operation="usb_" + self.kind,
-                    status="error" if "report" not in locals() else "completed")
-                if not self.manager.hass.data.get("firetv_manager_panel_registration", {}).get("registered"):
-                    persistent_notification.async_create(self.manager.hass, message,
-                        title="Fire TV – USB-Dateien",
-                        notification_id=self.manager.notification_id + "_usb")
-
