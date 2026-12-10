@@ -101,12 +101,16 @@ def _register_tune_service(hass):
         return await usb_provision(get_manager(call))
 
     async def handle_usb_create(call):
-        return await usb_provision(get_manager(call), create=True)
+        return await usb_provision(get_manager(call), create=True,
+                                   confirm_uuid=call.data.get("confirm_uuid"),
+                                   accept_data_loss=call.data.get("accept_data_loss", False))
 
     usb_target = {vol.Optional("entity_id"): str, vol.Optional("host"): str}
     for service, handler, fields in (
         ("usb_status", handle_usb_status, {}),
-        ("usb_create", handle_usb_create, {}),
+        ("usb_create", handle_usb_create, {
+            vol.Optional("confirm_uuid"): vol.All(str, vol.Match(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")),
+            vol.Optional("accept_data_loss", default=False): bool}),
         ("usb_list", handle_usb_list, {}),
         ("usb_delete", handle_usb_delete, {vol.Required("path"): str, vol.Optional("confirm", default=False): bool}),
         ("usb_cleanup", handle_usb_cleanup, {vol.Optional("confirm", default=False): bool}),
