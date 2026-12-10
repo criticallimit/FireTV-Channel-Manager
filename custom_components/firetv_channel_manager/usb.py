@@ -202,8 +202,55 @@ async def private_storage_diagnostics(manager, report):
     return report
 
 
-async def usb_provision(manager, *, create=False):
-    """Enable Android's virtual disk only; never format or reset storage."""
+async def convert_virtual_disk(manager, report, *, confirm_uuid, accept_data_loss):
+    """Explicit destructive conversion of an identified, non-primary virtual disk."""
+    report = await private_storage_diagnostics(manager, report)
+    disk = re.fullmatch(r"disk:([0-9]+),([0-9]+)", report["disks"])
+    uuids = report["private_uuids"]
+    # No claim of emptiness: shell cannot inspect every adopted-storage file.
+    # Require explicit acknowledgement of loss, even with no visible apps.
+    eligible = (
+        disk is not None
+        and report["virtual_disk_identity"] is True
+        and report["virtual_enabled"] == "true"
+        and len(uuids) == 1
+        and report["primary_storage_uuid"] == "null"
+        and report["primary_on_private"] is False
+        and report["packages_on_private"] == []
+        and bool(report["mount_details"])
+        and not any(line.startswith("public:") for line in report["volumes"].splitlines())
+    )
+    if not eligible or accept_data_loss is not True or confirm_uuid != uuids[0]:
+        return {**report, "changed": False, "status": "conversion_blocked",
+                "conversion_eligible": eligible}
+    # Recheck storage inventory and backing file immediately before dispatch.
+    latest = await storage_status(manager)
+    if any(latest[key] != report[key] for key in ("virtual_enabled", "disks", "volumes")):
+        raise HomeAssistantError("Speicherzustand geändert. Keine Formatierung.")
+    node = "/sys/dev/block/" + disk[1] + ":" + disk[2]
+    # Check identity again in the same shell invocation as partition.
+    command = (f'test "$(cat {node}/loop/backing_file)" = /data/misc/vold/virtual_disk'
+               f' && test "$(sm list-disks)" = {shlex.quote(report["disks"])}'
+               f' && test "$(sm get-primary-storage-uuid)" = null'
+               f' && sm partition {disk[0]} public && echo FCM_STORAGE_OK')
+    raw = await manager.command(command)
+    if raw.strip() != "FCM_STORAGE_OK":
+        raise HomeAssistantError("Umwandlung nicht bestätigt. Nicht automatisch wiederholt.")
+    for _ in range(10):
+        await asyncio.sleep(1)
+        latest = await storage_status(manager)
+        if (latest["disks"] == report["disks"]
+                and len(latest["mounted_public"]) == 1
+                and not any(line.startswith("private:") for line in latest["volumes"].splitlines())):
+            root = "/storage/" + latest["mounted_public"][0]
+            raw = await manager.command(f"test -d {shlex.quote(root)} && test -w {shlex.quote(root)} && echo FCM_STORAGE_OK")
+            if raw.strip() == "FCM_STORAGE_OK":
+                return {**latest, "changed": True, "status": "converted", "volume": root}
+    return {**latest, "changed": True, "status": "conversion_mount_unconfirmed"}
+
+
+async def usb_provision(manager, *, create=False, confirm_uuid=None, accept_data_loss=False):
+    """Enable a virtual disk or explicitly request a guarded public conversion."""
     if manager.lock.locked():
         raise HomeAssistantError("TV-Vorgang läuft. Kein Datenträger verändert.")
     async with manager.lock:
@@ -214,6 +261,9 @@ async def usb_provision(manager, *, create=False):
             return report
         if report["mounted_public"]:
             return {**report, "changed": False, "status": "existing_public"}
+        if confirm_uuid is not None or accept_data_loss:
+            return await convert_virtual_disk(manager, report, confirm_uuid=confirm_uuid,
+                                              accept_data_loss=accept_data_loss)
         if report["virtual_enabled"] not in ("", "0", "false"):
             return {**report, "changed": False, "status": "already_enabled_or_unknown"}
         if report["disks"] or any(line.startswith("public:") for line in report["volumes"].splitlines()):
