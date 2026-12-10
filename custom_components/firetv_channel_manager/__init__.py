@@ -19,6 +19,9 @@ def _register_tune_service(hass):
 
     def get_manager(call):
         managers = list(hass.data.get(DOMAIN, {}).values())
+        entry_id = call.data.get("entry_id")
+        if entry_id:
+            managers = [m for m in managers if m.entry_id == entry_id]
         host = call.data.get("host")
         if host:
             managers = [m for m in managers if m.host == host]
@@ -34,7 +37,7 @@ def _register_tune_service(hass):
 
     hass.services.async_register(
         DOMAIN, "operation_status", handle_operation_status,
-        schema=vol.Schema({vol.Optional("host"): str, vol.Optional("entity_id"): str}),
+        schema=vol.Schema({vol.Optional("host"): str, vol.Optional("entry_id"): str, vol.Optional("entity_id"): str}),
         supports_response=SupportsResponse.ONLY,
     )
 
@@ -88,6 +91,9 @@ def _register_tune_service(hass):
         # Explicit wake only; no ADB query, no background polling.
         return await manager.transport.send_wake_packet()
 
+    async def handle_sync(call):
+        await run_operation(get_manager(call), "transfer")
+
     async def handle_cancel(call):
         await run_operation(get_manager(call), "cancel")
 
@@ -114,7 +120,7 @@ def _register_tune_service(hass):
                                    confirm_uuid=call.data.get("confirm_uuid"),
                                    accept_data_loss=call.data.get("accept_data_loss", False))
 
-    usb_target = {vol.Optional("entity_id"): str, vol.Optional("host"): str}
+    usb_target = {vol.Optional("entity_id"): str, vol.Optional("host"): str, vol.Optional("entry_id"): str}
     for service, handler, fields in (
         ("usb_status", handle_usb_status, {}),
         ("usb_create", handle_usb_create, {
@@ -128,39 +134,40 @@ def _register_tune_service(hass):
             schema=vol.Schema({**usb_target, **fields}), supports_response=SupportsResponse.OPTIONAL)
 
     for service, handler in (
+        ("synchronize", handle_sync),
         ("cancel_sync", handle_cancel),
         ("restore_original", handle_restore),
         ("diagnose", handle_diagnose),
     ):
         hass.services.async_register(
             DOMAIN, service, handler,
-            schema=vol.Schema({vol.Optional("entity_id"): str, vol.Optional("host"): str}),
+            schema=vol.Schema({vol.Optional("entity_id"): str, vol.Optional("host"): str, vol.Optional("entry_id"): str}),
         )
 
     hass.services.async_register(
         DOMAIN, "tune_channel", handle_tune,
         schema=vol.Schema({vol.Required("channel_id"): vol.All(str, vol.Length(min=1, max=512)),
-                           vol.Optional("entity_id"): str, vol.Optional("host"): str}),
+                           vol.Optional("entity_id"): str, vol.Optional("host"): str, vol.Optional("entry_id"): str}),
         supports_response=SupportsResponse.OPTIONAL,
     )
     hass.services.async_register(
         DOMAIN, "inspect_traffic", handle_inspect_traffic,
-        schema=vol.Schema({vol.Optional("host"): str}),
+        schema=vol.Schema({vol.Optional("host"): str, vol.Optional("entry_id"): str}),
         supports_response=SupportsResponse.ONLY,
     )
     hass.services.async_register(
         DOMAIN, "wake_packet", handle_wake_packet,
-        schema=vol.Schema({vol.Optional("host"): str}),
+        schema=vol.Schema({vol.Optional("host"): str, vol.Optional("entry_id"): str}),
         supports_response=SupportsResponse.ONLY,
     )
     hass.services.async_register(
         DOMAIN, "inspect_playback", handle_playback,
-        schema=vol.Schema({vol.Optional("entity_id"): str, vol.Optional("host"): str}),
+        schema=vol.Schema({vol.Optional("entity_id"): str, vol.Optional("host"): str, vol.Optional("entry_id"): str}),
         supports_response=SupportsResponse.ONLY,
     )
     hass.services.async_register(
         DOMAIN, "inspect_channel_overview", handle_overview,
-        schema=vol.Schema({vol.Optional("entity_id"): str, vol.Optional("host"): str}),
+        schema=vol.Schema({vol.Optional("entity_id"): str, vol.Optional("host"): str, vol.Optional("entry_id"): str}),
         supports_response=SupportsResponse.ONLY,
     )
     
@@ -205,7 +212,7 @@ async def async_unload_entry(hass, entry):
             hass.services.async_remove(DOMAIN, "inspect_playback")
             hass.services.async_remove(DOMAIN, "wake_packet")
             hass.services.async_remove(DOMAIN, "inspect_traffic")
-            for service in ("cancel_sync", "restore_original", "diagnose", "usb_list", "usb_delete", "usb_cleanup", "usb_status", "usb_create"):
+            for service in ("synchronize", "cancel_sync", "restore_original", "diagnose", "usb_list", "usb_delete", "usb_cleanup", "usb_status", "usb_create"):
                 hass.services.async_remove(DOMAIN, service)
         return True
     return False
