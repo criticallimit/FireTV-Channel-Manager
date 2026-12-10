@@ -65,7 +65,7 @@ jobs:
           import json, os, re
           version = json.load(open("custom_components/firetv_channel_manager/manifest.json"))["version"]
           assert version == open("release-trigger.txt").read().strip()
-          assert re.fullmatch(r"\d+\.\d+\.\d+(?:-beta\.\d+)?", version)
+          assert re.fullmatch(r"\d+\.\d+(?:\.\d+)?(?:-beta\.\d+)?", version)
           assert ("-beta." not in version) == (os.environ["GITHUB_REF"] == "refs/heads/main")
           PY
           python - <<'PY'
@@ -209,7 +209,7 @@ jobs:
           print("Three-way CSV diagnosis verified")
           source = open("custom_components/firetv_channel_manager/button.py").read()
           assert 'ManagerButton(entry, manager, "transfer")' in source
-          assert "await self.start_import_trace(staged)" in source
+          assert "await self.start_import_trace(staged, work_store=work_store)" in source
           assert "await self.capture_import_trace" in source
           assert "logcat -c" not in source
           print("Import trace hooks and button consolidation verified")
@@ -253,7 +253,7 @@ jobs:
             flag=--latest
           fi
           if ! gh release view "v$version" --json assets --jq '.assets[].name' | grep -Fxq firetv_channel_manager.zip; then
-            gh release create "v$version" firetv_channel_manager.zip --target "$GITHUB_SHA" --title "$version" "$flag" --notes "Small bugfixes"
+            gh release create "v$version" firetv_channel_manager.zip --target "$GITHUB_SHA" --title "$version" "$flag" --notes "Minor bugfixes"
           fi
           # Before deleting anything, verify the release points at this exact
           # commit and the uploaded ZIP is identical to the tested archive.
@@ -274,25 +274,23 @@ jobs:
           if [[ "$version" != *-beta.* ]]; then
             test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "v$version"
           fi
-          # Stable: remove all published beta releases. Beta: retain two.
-          # Keep Git tags, history and previous stable releases.
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/beta-releases.json"
-          python - "$RUNNER_TEMP/beta-releases.json" "$version" > "$RUNNER_TEMP/obsolete-beta-tags.txt" <<'PY'
-          import json, re, sys
-          releases = [item for page in json.load(open(sys.argv[1])) for item in page]
-          def beta_key(item):
-              match = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)-beta\.(\d+)", item["tag_name"])
-              return tuple(map(int, match.groups())) if match and item["prerelease"] else None
-          betas = sorted((item for item in releases if beta_key(item) is not None), key=beta_key, reverse=True)
-          keep = 2 if "-beta." in sys.argv[2] else 0
-          for item in betas[keep:]:
-              print(item["tag_name"])
-          PY
-          while IFS= read -r tag; do
-            gh release delete "$tag" --yes
-          done < "$RUNNER_TEMP/obsolete-beta-tags.txt"
+          # Only after the new public release and exact ZIP have been verified.
+          # Keep Git tags and commits for rollback; remove obsolete release listings.
           if [[ "$version" != *-beta.* ]]; then
-            gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" | python -c 'import json,re,sys; assert not any(r["prerelease"] and re.fullmatch(r"v?\d+\.\d+\.\d+-beta\.\d+", r["tag_name"]) for page in json.load(sys.stdin) for r in page)'
+            gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
+            python - "$RUNNER_TEMP/releases.json" "v$version" > "$RUNNER_TEMP/obsolete-release-tags.txt" <<'PY'
+          import json, sys
+          releases = [item for page in json.load(open(sys.argv[1])) for item in page]
+          current = sys.argv[2]
+          assert sum(item["tag_name"] == current and not item["draft"] and not item["prerelease"] for item in releases) == 1
+          for item in releases:
+              if item["tag_name"] != current:
+                  print(item["tag_name"])
+          PY
+            while IFS= read -r tag; do
+              gh release delete "$tag" --yes
+            done < "$RUNNER_TEMP/obsolete-release-tags.txt"
+            gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" | python -c 'import json,sys; assert [r["tag_name"] for page in json.load(sys.stdin) for r in page] == [sys.argv[1]]' "v$version"
           fi
         env:
           GH_TOKEN: ${{ github.token }}
