@@ -1604,7 +1604,7 @@ class VirtualUSBTests(unittest.IsolatedAsyncioTestCase):
         replies = ["true", "disk:7,8",
                    "private mounted null\nemulated;0 mounted null\nprivate:7,10 mounted " + uuid + "\nemulated:7,10;0 unmounted null",
                    uuid, "package:/mnt/expand/" + uuid + "/app/example/base.apk=example\npackage:/data/app/other/base.apk=other",
-                   "DiskInfo{disk:7,8}"]
+                   "DiskInfo{disk:7,8}", "/data/misc/vold/virtual_disk"]
         m = types.SimpleNamespace(lock=asyncio.Lock(), command=AsyncMock(
             side_effect=[v + "\nFCM_STORAGE_OK" for v in replies]))
         r = await usb_provision(m)
@@ -1612,7 +1612,8 @@ class VirtualUSBTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(r["primary_on_private"])
         self.assertEqual(len(r["packages_on_private"]), 1)
         self.assertFalse(r["safe_to_format"])
-        self.assertEqual(m.command.await_count, 6)
+        self.assertTrue(r["virtual_disk_identity"])
+        self.assertEqual(m.command.await_count, 7)
 
     async def test_private_diagnostics_missing_evidence_never_allows_format(self):
         import asyncio
@@ -1641,4 +1642,35 @@ class VirtualUSBTests(unittest.IsolatedAsyncioTestCase):
         r = await usb_provision(m)
         self.assertFalse(r["primary_on_private"])
         self.assertEqual(r["packages_on_private"], [])
+        self.assertFalse(r["safe_to_format"])
+
+
+    async def test_virtual_identity_rejects_other_backing_file(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from fcm_test.usb import usb_provision
+        uuid = "c9a252c2-385b-49cb-a609-07a96576ef4c"
+        replies = ["true", "disk:7,8", "private:7,10 mounted " + uuid,
+                   "null", "package:/data/app/example/base.apk=example",
+                   "DiskInfo{disk:7,8}", "/data/local/tmp/other.img"]
+        m = types.SimpleNamespace(lock=asyncio.Lock(), command=AsyncMock(
+            side_effect=[v + "\nFCM_STORAGE_OK" for v in replies]))
+        r = await usb_provision(m)
+        self.assertIs(r["virtual_disk_identity"], False)
+        self.assertFalse(r["safe_to_format"])
+        self.assertEqual(m.command.await_args.args[0],
+                         "cat /sys/dev/block/7:8/loop/backing_file && echo FCM_STORAGE_OK")
+
+    async def test_virtual_identity_unavailable_remains_unknown(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from fcm_test.usb import usb_provision
+        uuid = "c9a252c2-385b-49cb-a609-07a96576ef4c"
+        replies = ["true", "disk:7,8", "private:7,10 mounted " + uuid,
+                   "null", "package:/data/app/example/base.apk=example",
+                   "DiskInfo{disk:7,8}"]
+        m = types.SimpleNamespace(lock=asyncio.Lock(), command=AsyncMock(
+            side_effect=[v + "\nFCM_STORAGE_OK" for v in replies] + ["Permission denied"]))
+        r = await usb_provision(m)
+        self.assertIsNone(r["virtual_disk_identity"])
         self.assertFalse(r["safe_to_format"])
