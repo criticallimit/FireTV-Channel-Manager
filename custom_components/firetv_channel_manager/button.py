@@ -15,7 +15,7 @@ from .operations import run_operation
 from .operation_status import OperationStatus
 from .transport import DirectADB
 from .turnstile import send_command, wake_via_dial
-from .usb import cleanup_after_verified_sync, usb_action, format_usb_report
+from .usb import cleanup_after_verified_sync, usb_action, format_usb_report, ensure_sync_storage
 from .broadcast_plan import save_broadcast_preview, plan_broadcast_restore
 from .broadcast_experimental import run_experimental
 from .inventory import (read_broadcast_overview, require_verified_sync_groups,
@@ -497,6 +497,9 @@ class Manager:
     async def synchronize(self, original=False):
         if await self.power_state() != "on":
             raise HomeAssistantError("Fernseher zuerst einschalten (Wake-on-LAN bleibt separat).")
+        self.notify("USB – Speicher prüfen und vorbereiten.")
+        storage = await ensure_sync_storage(self)
+        self.notify("USB – Bereit: " + storage["volume"])
         self.notify("1/4 – Broadcast-Senderbestand prüfen und sichern.")
         overview = await read_broadcast_overview(self)
         active = configured_broadcast_groups(overview)
