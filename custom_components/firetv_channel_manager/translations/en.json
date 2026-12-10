@@ -16,13 +16,37 @@
           "host": "IP-Adresse",
           "wake_mac": "Wake-on-LAN MAC address (optional)"
         }
+      },
+      "pairing": {
+        "title": "Pair TV remote",
+        "description": "Request a PIN on the TV to enable volume and mute. You can skip pairing and use ADB controls.",
+        "data": {
+          "pair": "Request PIN"
+        }
+      },
+      "pairing_pin": {
+        "title": "Confirm PIN",
+        "description": "Enter the four-digit code displayed on the TV.",
+        "data": {
+          "pin": "PIN"
+        }
       }
     },
     "error": {
       "invalid_ip": "Bitte eine gültige IPv4-Adresse eingeben.",
       "cannot_connect": "ADB-Verbindung fehlgeschlagen. IP-Adresse, ADB-Debugging und Autorisierung am TV prüfen.",
       "different_device": "Die IP-Adresse gehört möglicherweise zu einem anderen Fernseher. Bestehende Sicherungen werden nicht übertragen.",
-      "invalid_mac": "Enter a valid unicast MAC address (e.g. 02:11:22:33:44:55)."
+      "invalid_mac": "Enter a valid unicast MAC address (e.g. 02:11:22:33:44:55).",
+      "turnstile_connect": "HTTPS pairing unavailable. Turn on the TV and try again.",
+      "turnstile_pin": "PIN or HTTPS connection not confirmed. Restart pairing if the PIN has expired.",
+      "turnstile_tls": "HTTPS connection to port 8080 failed (TLS).",
+      "turnstile_pin_connect": "HTTPS connection failed before requesting the PIN.",
+      "turnstile_pin_request": "PIN request could not be confirmed.",
+      "turnstile_pin_http_401": "PIN request unauthorized (HTTP 401).",
+      "turnstile_pin_http_403": "PIN request forbidden (HTTP 403).",
+      "turnstile_pin_http_404": "PIN endpoint unavailable (HTTP 404).",
+      "turnstile_pin_http_503": "Remote service unavailable (HTTP 503).",
+      "turnstile_pin_rejected": "The TV rejected the PIN request."
     },
     "abort": {
       "already_configured": "Gerät bereits eingerichtet.",
