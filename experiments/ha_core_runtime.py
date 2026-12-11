@@ -625,6 +625,67 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(scheduler.closed)
             self.assertEqual(scheduler.unsubscribers, [])
 
+    async def test_actual_tv_guide_saved_service_and_bridge_interoperate(self):
+        # The CI checkout pins the actual TV Guide event implementation,
+        # not a reimplementation of its saved-list API.
+        from fcm_ha_core.bookmark_schedule import start_bookmark_schedule
+        guide_dir = os.environ.get("TVG_CONTRACT_DIR")
+        if not guide_dir:
+            self.skipTest("TV Guide contract checkout not provided")
+        guide_pkg = types.ModuleType("tvg_contract")
+        guide_pkg.__path__ = [str(Path(guide_dir).resolve())]
+        sys.modules[guide_pkg.__name__] = guide_pkg
+        from tvg_contract.saved_programmes import TVGuideSavedProgrammes
+        from tvg_contract.saved_services import async_register_saved_services, async_remove_saved_services
+
+        with TemporaryDirectory() as directory:
+            hass = HomeAssistant(directory)
+            saved = TVGuideSavedProgrammes(hass, "guide-contract")
+            hass.data["tv_guide_saved"] = {"guide-contract": saved}
+            manager = object()
+            hass.data["firetv_channel_manager"] = {"single-tv": manager}
+
+            async def save(start, record_id):
+                await hass.services.async_call("tv_guide", "save_bookmark",
+                    {"id":record_id, "title":"Test", "channel":"Das Erste", "channel_id":"de:ard",
+                     "start":start.isoformat(), "end":(start+timedelta(hours=1)).isoformat()},
+                    blocking=True)
+
+            with patch("fcm_ha_core.tuning.tune_channel", new_callable=AsyncMock) as tune:
+                scheduler = start_bookmark_schedule(hass, "firetv_channel_manager")
+                try:
+                    await eventually(lambda: not scheduler.tasks)
+                    self.assertIsNone(scheduler.next_at, "Bridge alone has no pending switch")
+                    await async_register_saved_services(hass)
+                    await eventually(lambda: not scheduler.tasks)
+                    future = datetime.now(timezone.utc) + timedelta(minutes=10)
+                    await save(future, "removed")
+                    await eventually(lambda: scheduler.next_at == future)
+                    await hass.services.async_call("tv_guide", "remove_saved_programme",
+                        {"id":"removed", "kind":"bookmark"}, blocking=True)
+                    await eventually(lambda: scheduler.next_at is None and not scheduler.tasks)
+                    tune.assert_not_awaited()
+
+                    start = datetime.now(timezone.utc) + timedelta(seconds=3)
+                    await save(start, "actual")
+                    await eventually(lambda: scheduler.next_at == start)
+                    await eventually(lambda: tune.await_count == 1, timeout=8)
+                    await eventually(lambda: not scheduler.tasks)
+                    tune.assert_awaited_once_with(manager, "de:ard", expected_name="Das Erste")
+                    self.assertEqual(len(saved.bookmarks), 1, "Tuning must not remove saved programmes")
+
+                    pending = datetime.now(timezone.utc) + timedelta(minutes=10)
+                    await save(pending, "unload")
+                    await eventually(lambda: scheduler.next_at == pending)
+                    async_remove_saved_services(hass)
+                    await eventually(lambda: scheduler.next_at is None and not scheduler.tasks)
+                    tune.assert_awaited_once()
+                    await async_register_saved_services(hass)
+                    await eventually(lambda: scheduler.next_at == pending)
+                finally:
+                    await scheduler.close()
+                    async_remove_saved_services(hass)
+
     async def test_real_epg_boundary_does_not_query_tv(self):
         boundary = datetime.now(timezone.utc) + timedelta(seconds=3)
         async with session(epg_boundary=boundary) as (hass, entry, tv, transport, c, changes, calls):
