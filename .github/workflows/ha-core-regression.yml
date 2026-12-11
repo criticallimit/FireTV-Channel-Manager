@@ -23,7 +23,16 @@ jobs:
         with:
           python-version: '3.14'
       - run: python -m pip install 'homeassistant==2026.12.0' 'adb-shell[async]==0.4.4' 'wakeonlan==3.3.0'
+      - name: Check out pinned TV Guide saved-list contract
+        uses: actions/checkout@v4
+        with:
+          repository: criticallimit/HA-TV-Guide
+          ref: 4b29059ca66273be271bffb57bbb15110c0ddce2
+          path: .tv-guide-contract
+          persist-credentials: false
       - name: Test packaged integration
+        env:
+          TVG_CONTRACT_DIR: ${{ github.workspace }}/.tv-guide-contract/custom_components/tv_guide
         run: |
           (cd custom_components/firetv_channel_manager && zip -r "$RUNNER_TEMP/fcm.zip" . -x '*/__pycache__/*' '__pycache__/*' '*.apk')
           unzip -q "$RUNNER_TEMP/fcm.zip" -d "$RUNNER_TEMP/fcm-package"

@@ -9,6 +9,7 @@ from .playback import inspect_playback
 from homeassistant.helpers import entity_registry as er
 from .button import Manager
 from .usb import usb_provision
+from .bookmark_schedule import start_bookmark_schedule
 
 DOMAIN = "firetv_channel_manager"
 PLATFORMS = [Platform.BUTTON, Platform.SWITCH, Platform.NUMBER, Platform.SENSOR]
@@ -175,10 +176,16 @@ async def async_setup_entry(hass, entry):
     if entry.title == "Fire TV Channel Manager":
         hass.config_entries.async_update_entry(entry, title="Smart TV Manager for Amazon Fire TV")
     _register_tune_service(hass)
+    if DOMAIN + "_bookmark_schedule" not in hass.data:
+        hass.data[DOMAIN + "_bookmark_schedule"] = start_bookmark_schedule(hass, DOMAIN)
     return True
 
 async def async_unload_entry(hass, entry):
     if await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        if len(hass.data[DOMAIN]) == 1:
+            schedule = hass.data.pop(DOMAIN + "_bookmark_schedule", None)
+            if schedule is not None:
+                await schedule.close()
         manager = hass.data[DOMAIN].pop(entry.entry_id, None)
         if manager:
             coordinator = getattr(manager, "traffic_coordinator", None)
