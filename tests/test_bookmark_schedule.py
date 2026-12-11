@@ -103,6 +103,41 @@ class BookmarkTests(unittest.IsolatedAsyncioTestCase):
         self.tune.assert_awaited_once()
         self.assertIsNone(self.scheduler.next_at)
 
+    async def test_edit_at_start_preserves_existing_deadline_only(self):
+        self.rows = [self.row()]
+        await self.refresh()
+        old = self.timers[-1]
+        self.now = self.start
+        self.rows.append(self.row("de:zdf", "ZDF", self.start + timedelta(hours=1)))
+        await self.refresh()
+        self.assertTrue(old["cancelled"])
+        self.assertEqual(self.scheduler.next_at, self.start)
+        old["callback"]()
+        self.timers[-1]["callback"]()
+        await self.drain()
+        self.tune.assert_awaited_once_with("de:ard", "Das Erste")
+
+    async def test_edit_during_due_read_revalidates_without_losing_start(self):
+        self.rows = [self.row()]
+        await self.refresh()
+        entered, release = asyncio.Event(), asyncio.Event()
+        async def blocked_read():
+            entered.set()
+            await release.wait()
+            return {"bookmarks": list(self.rows)}
+        self.read.side_effect = blocked_read
+        self.now = self.start
+        self.timers[-1]["callback"]()
+        await entered.wait()
+        self.scheduler.refresh()
+        release.set()
+        await self.drain()
+        self.assertEqual(self.scheduler.next_at, self.start)
+        self.tune.assert_not_awaited()
+        self.timers[-1]["callback"]()
+        await self.drain()
+        self.tune.assert_awaited_once_with("de:ard", "Das Erste")
+
     async def test_close_cancels_timer(self):
         self.rows = [self.row()]
         await self.refresh()

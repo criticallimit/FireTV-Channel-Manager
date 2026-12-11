@@ -19,6 +19,7 @@ class BookmarkSchedule:
         self.closed = False
         self.tasks = set()
         self.handled = set()
+        self.planned = set()
         self.unsubscribers = []
 
     def _cancel_timer(self):
@@ -68,12 +69,16 @@ class BookmarkSchedule:
         self._cancel_timer()
         now = self.now()
         self.handled = {slot for slot in self.handled if slot >= now - timedelta(days=1)}
-        starts = {start for start, _, _, _ in self._slots(rows)
-                  if start > now and start not in self.handled}
+        # Preserve previously planned deadlines across an edit at the start
+        # instant. Never catch up on programmes already running at startup.
+        starts = {start for start, end, _, _ in self._slots(rows)
+                  if end > now and start not in self.handled
+                  and (start > now or (start in self.planned and now - start <= GRACE))}
+        self.planned = starts
         if starts:
             start = min(starts)
             self.next_at = start
-            self.cancel_timer = self.schedule_at(start, lambda: self._on_due(start, generation))
+            self.cancel_timer = self.schedule_at(max(now, start), lambda: self._on_due(start, generation))
 
     async def _reload(self, generation):
         rows = await self._read()
@@ -83,7 +88,6 @@ class BookmarkSchedule:
         if self.closed or generation != self.generation or self.next_at != start:
             return
         self.cancel_timer = self.next_at = None
-        self.handled.add(start)
         self._spawn(self._due(start, generation))
 
     async def _due(self, start, generation):
@@ -92,8 +96,12 @@ class BookmarkSchedule:
         rows = await self._read()
         if self.closed or generation != self.generation:
             return
-        self._arm(rows, generation)
         now = self.now()
+        # A newer refresh owns the deadline if it superseded this read.
+        # Mark handled only once the current read is accepted.
+        if now >= start:
+            self.handled.add(start)
+        self._arm(rows, generation)
         if not start <= now <= start + GRACE:
             return
         targets = {(channel_id, name) for when, end, channel_id, name in self._slots(rows)
