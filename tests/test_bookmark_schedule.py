@@ -16,6 +16,7 @@ class BookmarkTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.now = datetime(2026, 12, 11, 12, tzinfo=timezone.utc)
         self.start = self.now + timedelta(minutes=5)
+        self.deadline = self.start - timedelta(minutes=1)
         self.rows = []
         self.timers = []
         self.tune = AsyncMock()
@@ -44,7 +45,7 @@ class BookmarkTests(unittest.IsolatedAsyncioTestCase):
         await self.drain()
 
     async def fire(self):
-        self.now = self.start
+        self.now = self.deadline
         self.timers[-1]["callback"]()
         await self.drain()
 
@@ -55,11 +56,11 @@ class BookmarkTests(unittest.IsolatedAsyncioTestCase):
         later = self.start + timedelta(hours=1)
         self.rows = [self.row(),self.row(),self.row("de:zdf","ZDF",later)]
         await self.refresh()
-        self.assertEqual(self.scheduler.next_at,self.start)
+        self.assertEqual(self.scheduler.next_at,self.deadline)
         first = self.timers[-1]["callback"]
         await self.fire()
         self.tune.assert_awaited_once_with("de:ard","Das Erste")
-        self.assertEqual(self.scheduler.next_at,later)
+        self.assertEqual(self.scheduler.next_at,later - timedelta(minutes=1))
         first()
         await self.drain()
         self.tune.assert_awaited_once()
@@ -73,7 +74,7 @@ class BookmarkTests(unittest.IsolatedAsyncioTestCase):
         await self.refresh()
         self.assertTrue(old["cancelled"])
         self.assertIsNone(self.scheduler.next_at)
-        self.now = self.start
+        self.now = self.deadline
         old["callback"]()
         await self.drain()
         self.tune.assert_not_awaited()
@@ -90,7 +91,7 @@ class BookmarkTests(unittest.IsolatedAsyncioTestCase):
         await self.refresh()
         await self.fire()
         self.tune.assert_not_awaited()
-        self.now = self.start + timedelta(seconds=1)
+        self.now = self.deadline + timedelta(seconds=1)
         await self.refresh()
         self.assertIsNone(self.scheduler.next_at)
 
@@ -103,21 +104,21 @@ class BookmarkTests(unittest.IsolatedAsyncioTestCase):
         self.tune.assert_awaited_once()
         self.assertIsNone(self.scheduler.next_at)
 
-    async def test_edit_at_start_preserves_existing_deadline_only(self):
+    async def test_edit_at_tuning_deadline_preserves_existing_deadline_only(self):
         self.rows = [self.row()]
         await self.refresh()
         old = self.timers[-1]
-        self.now = self.start
+        self.now = self.deadline
         self.rows.append(self.row("de:zdf", "ZDF", self.start + timedelta(hours=1)))
         await self.refresh()
         self.assertTrue(old["cancelled"])
-        self.assertEqual(self.scheduler.next_at, self.start)
+        self.assertEqual(self.scheduler.next_at, self.deadline)
         old["callback"]()
         self.timers[-1]["callback"]()
         await self.drain()
         self.tune.assert_awaited_once_with("de:ard", "Das Erste")
 
-    async def test_edit_during_due_read_revalidates_without_losing_start(self):
+    async def test_edit_during_due_read_revalidates_without_losing_deadline(self):
         self.rows = [self.row()]
         await self.refresh()
         entered, release = asyncio.Event(), asyncio.Event()
@@ -126,17 +127,38 @@ class BookmarkTests(unittest.IsolatedAsyncioTestCase):
             await release.wait()
             return {"bookmarks": list(self.rows)}
         self.read.side_effect = blocked_read
-        self.now = self.start
+        self.now = self.deadline
         self.timers[-1]["callback"]()
         await entered.wait()
         self.scheduler.refresh()
         release.set()
         await self.drain()
-        self.assertEqual(self.scheduler.next_at, self.start)
+        self.assertEqual(self.scheduler.next_at, self.deadline)
         self.tune.assert_not_awaited()
         self.timers[-1]["callback"]()
         await self.drain()
         self.tune.assert_awaited_once_with("de:ard", "Das Erste")
+
+    async def test_tunes_exactly_one_minute_before_start_not_again_at_start(self):
+        self.rows = [self.row()]
+        await self.refresh()
+        self.assertEqual(self.timers[-1]["when"], self.start - timedelta(seconds=60))
+        self.now = self.deadline - timedelta(seconds=1)
+        self.tune.assert_not_awaited()
+        await self.fire()
+        self.assertEqual(self.start - self.now, timedelta(seconds=60))
+        self.tune.assert_awaited_once()
+        self.now = self.start
+        await self.refresh()
+        self.assertIsNone(self.scheduler.next_at)
+        self.tune.assert_awaited_once()
+
+    async def test_new_bookmark_inside_last_minute_does_not_catch_up(self):
+        self.now = self.start - timedelta(seconds=20)
+        self.rows = [self.row()]
+        await self.refresh()
+        self.assertIsNone(self.scheduler.next_at)
+        self.tune.assert_not_awaited()
 
     async def test_close_cancels_timer(self):
         self.rows = [self.row()]
