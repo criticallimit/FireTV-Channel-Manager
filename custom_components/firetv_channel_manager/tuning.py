@@ -186,11 +186,15 @@ async def guide_channel_for_tuning(manager, data, channel_id):
     return resolve_guide_id(slim, channel_id)
 
 
-async def tune_channel(manager, channel_id):
+async def tune_channel(manager, channel_id, *, expected_name=None):
     async with control_access(manager):
         manager.cancel = False
         data = await manager.store.async_load() or {}
         guide_channel = await guide_channel_for_tuning(manager, data, channel_id)
+        if expected_name is not None:
+            from .programme import normalize
+            if normalize(guide_channel["name"]) != normalize(expected_name):
+                raise HomeAssistantError("Gemerkter Sender stimmt nicht mit dem aktuellen Senderkatalog überein.")
         number, name = resolve_channel(data, guide_channel)
         result = await tune_verified(manager, number, name, channel_id)
     followup = getattr(manager, "channel_followup", None)
