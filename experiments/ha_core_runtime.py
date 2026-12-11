@@ -574,6 +574,57 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(c.control_followup.expired,0)
             self.assertEqual(tv.keys,0)
 
+    async def test_bookmark_schedule_real_ha_bus_and_service_lifecycle(self):
+        from fcm_ha_core.bookmark_schedule import start_bookmark_schedule, CHANGE_EVENT
+        with TemporaryDirectory() as directory:
+            hass = HomeAssistant(directory)
+            manager = object()
+            hass.data["firetv_channel_manager"] = {"test": manager}
+            rows = []
+            reads = []
+            async def saved(_call):
+                reads.append(True)
+                return {"bookmarks": [dict(row) for row in rows], "reminders": []}
+            def bookmark(start):
+                return {"id": "test", "channelId": "de:ard", "channel": "Das Erste",
+                        "start": start.isoformat(), "end": (start + timedelta(hours=1)).isoformat()}
+
+            with patch("fcm_ha_core.tuning.tune_channel", new_callable=AsyncMock) as tune:
+                scheduler = start_bookmark_schedule(hass, "firetv_channel_manager")
+                try:
+                    await eventually(lambda: not scheduler.tasks)
+                    self.assertIsNone(scheduler.next_at)
+                    self.assertEqual(reads, [])
+                    first = datetime.now(timezone.utc) + timedelta(minutes=10)
+                    rows.append(bookmark(first))
+                    hass.services.async_register("tv_guide", "get_saved_programmes", saved,
+                                                 supports_response=SupportsResponse.ONLY)
+                    await eventually(lambda: scheduler.next_at == first)
+                    self.assertEqual(len(reads), 1)
+                    rows.clear()
+                    hass.bus.async_fire(CHANGE_EVENT, {"entry_id": "guide"})
+                    await eventually(lambda: scheduler.next_at is None and not scheduler.tasks)
+                    self.assertEqual(len(reads), 2)
+                    tune.assert_not_awaited()
+
+                    start = datetime.now(timezone.utc) + timedelta(seconds=2)
+                    rows.append(bookmark(start))
+                    hass.bus.async_fire(CHANGE_EVENT, {"entry_id": "guide"})
+                    await eventually(lambda: scheduler.next_at == start)
+                    await eventually(lambda: tune.await_count == 1, timeout=6)
+                    await eventually(lambda: not scheduler.tasks)
+                    tune.assert_awaited_once_with(manager, "de:ard", expected_name="Das Erste")
+                    self.assertIsNone(scheduler.next_at)
+                    self.assertEqual(len(reads), 4, "Only registration, edits and the deadline read the list")
+                    hass.services.async_remove("tv_guide", "get_saved_programmes")
+                    await eventually(lambda: not scheduler.tasks)
+                    self.assertIsNone(scheduler.next_at)
+                    tune.assert_awaited_once()
+                finally:
+                    await scheduler.close()
+            self.assertTrue(scheduler.closed)
+            self.assertEqual(scheduler.unsubscribers, [])
+
     async def test_real_epg_boundary_does_not_query_tv(self):
         boundary = datetime.now(timezone.utc) + timedelta(seconds=3)
         async with session(epg_boundary=boundary) as (hass, entry, tv, transport, c, changes, calls):
