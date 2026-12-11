@@ -1,10 +1,11 @@
-"""One-shot automatic tuning of TV Guide bookmarks, owned by the TV Bridge."""
+"""Tune bookmarked programmes one minute before start, owned by the TV Bridge."""
 import asyncio
 from datetime import datetime, timedelta, timezone
 import logging
 
 _LOGGER = logging.getLogger(__name__)
 CHANGE_EVENT = "tv_guide_bookmarks_changed"
+LEAD_TIME = timedelta(minutes=1)
 GRACE = timedelta(seconds=30)
 
 
@@ -59,7 +60,7 @@ class BookmarkSchedule:
                 if (start.tzinfo is not None and end.tzinfo is not None and start < end
                         and isinstance(channel_id, str) and channel_id
                         and isinstance(name, str) and name):
-                    yield start.astimezone(timezone.utc), end, channel_id, name
+                    yield start.astimezone(timezone.utc) - LEAD_TIME, end, channel_id, name
             except (KeyError, TypeError, ValueError, OverflowError):
                 continue
 
@@ -69,8 +70,8 @@ class BookmarkSchedule:
         self._cancel_timer()
         now = self.now()
         self.handled = {slot for slot in self.handled if slot >= now - timedelta(days=1)}
-        # Preserve previously planned deadlines across an edit at the start
-        # instant. Never catch up on programmes already running at startup.
+        # Preserve previously planned deadlines across an edit at the tuning
+        # instant. Never catch up on a missed deadline at startup.
         starts = {start for start, end, _, _ in self._slots(rows)
                   if end > now and start not in self.handled
                   and (start > now or (start in self.planned and now - start <= GRACE))}
