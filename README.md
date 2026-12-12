@@ -8,16 +8,17 @@ Home Assistant integration for Smart TVs with built-in Fire TV and a digital tun
 - Wake-on-LAN and built-in ADB.
 - Event-driven channel detection and current programme display.
 - Automatic channel synchronization with [TV Guide](https://github.com/criticallimit/HA-TV-Guide).
+- Automatic tuning one minute before a bookmarked programme starts when TV Guide 1.3.16 or newer is installed and the TV is available.
 
 ## Installation
 
-1. Add this repository to HACS as a custom integration and install the latest release.
+1. In Home Assistant 2026.11.0 or newer, open **Settings → Marketplace**, search for **Smart TV Manager for Amazon Fire TV**, or add this repository from its link: `https://github.com/criticallimit/FireTV-Channel-Manager`. Install the latest release.
 2. Restart Home Assistant and enable ADB debugging on your TV.
-3. Add **Smart TV Manager for Amazon Fire TV** under Settings → Devices & services, enter your TV's IP address and approve ADB access.
+3. Add **Smart TV Manager for Amazon Fire TV** under Settings → Devices & services, follow the setup prompts and approve ADB access.
 
-## TV Guide
+## TV Guide (optional)
 
-Configure your personal channel order in TV Guide, switch on your TV and press **TV Guide synchronisieren** on the device page.
+The manager also works without TV Guide. Configure your personal channel order in TV Guide, switch on your TV and press **TV Guide synchronisieren** on the device page.
 
 Virtual USB preparation, channel import, verification and temporary file cleanup are automatic. A Home Assistant notification reports the result. Formatting an existing private virtual disk requires explicit confirmation.
 
