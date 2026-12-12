@@ -28,6 +28,9 @@ jobs:
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs?status=in_progress&per_page=100" > "$RUNNER_TEMP/running.json"
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs?status=queued&per_page=100" > "$RUNNER_TEMP/queued.json"
           cat > "$RUNNER_TEMP/branch-snapshot.tsv" <<'SNAPSHOT'
+          feature/bookmark-auto-tune	17ae11826640c1a26dbd57b5fb50a625e5642345
+          feature/bookmark-one-minute-lead	1c0599d9449b6d270a32216925763d3c311d30ae
+          fix/https-pairing	504bc6f8165669761b7028e4513d257f31cc2213
           beta24-wake-mac-config	864770d9bae7886c4d5f2f83ca354ded852998f9
           candidate/kiss-1.0.28	96c6cc7dcb0178584f69d449ebaeb9a485e08e7d
           candidate/1.2.1-beta.1	89211e8d9bade1509f00af878f92267aaa45ab23
